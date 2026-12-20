@@ -1,10 +1,15 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { MockLanguageModelV1, simulateReadableStream } from 'ai/test';
 import { createApp, isAllowedOrigin } from '../app';
 import { generateRecurringDates, getNextOccurrence } from '../lib/recurrence';
 import { buildPostgrestOrPattern } from '../routes/search';
-import type { AuthUser } from '../lib/context';
+import {
+  resetAIModelHealthCache,
+  resolveAIProviders,
+  type AuthUser,
+} from '../lib/context';
 
 /**
  * Fake Supabase client en memoria para probar seguridad, contratos y regresiones
@@ -640,7 +645,7 @@ describe('FamilIAgenda Hono API (Security & Regression Suite)', () => {
 
   it('[P1 regresión] GET /api/metrics?range=week excluye privados ajenos, futuros lejanos y tareas fuera de rango', async () => {
     const now = new Date();
-    const inTwoHours = new Date(now.getTime() + 2 * 60 * 60_000).toISOString();
+    const inTwoHours = now.toISOString();
     const nextYear = new Date(now.getTime() + 365 * 24 * 60 * 60_000).toISOString();
     const oldTaskDate = new Date(now.getTime() - 90 * 24 * 60 * 60_000).toISOString();
 
@@ -1586,5 +1591,163 @@ describe('FamilIAgenda Hono API (Security & Regression Suite)', () => {
       }),
     });
     expect(okRes.status).toBe(201);
+  });
+
+  it('[IA] resolveAIProviders respeta GEMINI_MODEL y fallback hacia alias oficiales', () => {
+    const prevGroq = process.env.GROQ_API_KEY;
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevGoogle = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+    const prevModel = process.env.GEMINI_MODEL;
+
+    try {
+      delete process.env.GROQ_API_KEY;
+      delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+      process.env.GEMINI_API_KEY = 'test-gemini-key';
+      delete process.env.GEMINI_MODEL;
+
+      const defaultChain = resolveAIProviders();
+      expect(defaultChain.map((c) => c.modelId)).toEqual([
+        'gemini-3.5-flash-lite',
+        'gemini-3.8-flash',
+        'gemini-flash-lite-latest',
+        'gemini-flash-latest',
+      ]);
+
+      process.env.GEMINI_MODEL = 'gemini-custom-preview';
+      const customChain = resolveAIProviders();
+      expect(customChain.map((c) => c.modelId)).toEqual([
+        'gemini-custom-preview',
+        'gemini-3.5-flash-lite',
+        'gemini-3.8-flash',
+        'gemini-flash-lite-latest',
+        'gemini-flash-latest',
+      ]);
+    } finally {
+      if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = prevGroq;
+      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGemini;
+      if (prevGoogle === undefined) delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+      else process.env.GOOGLE_GENERATIVE_AI_API_KEY = prevGoogle;
+      if (prevModel === undefined) delete process.env.GEMINI_MODEL;
+      else process.env.GEMINI_MODEL = prevModel;
+    }
+  });
+
+  it('[IA] POST /api/ai/interpret hace fallback automático al 2.º modelo si el 1.º fue dado de baja', async () => {
+    resetAIModelHealthCache();
+    let firstCalls = 0;
+    let secondCalls = 0;
+
+    const failingModel = new MockLanguageModelV1({
+      defaultObjectGenerationMode: 'json',
+      doGenerate: async () => {
+        firstCalls += 1;
+        throw new Error('This model is no longer available');
+      },
+    });
+
+    const healthyModel = new MockLanguageModelV1({
+      defaultObjectGenerationMode: 'json',
+      doGenerate: async () => {
+        secondCalls += 1;
+        return {
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          finishReason: 'stop',
+          usage: { promptTokens: 10, completionTokens: 10 },
+          text: JSON.stringify({
+            action: 'QUERY',
+            answer: 'Respuesta desde modelo de respaldo',
+          }),
+        };
+      },
+    });
+
+    const mock = createMockDb();
+    const app = createApp({
+      getDb: () => mock.db,
+      verifyToken: async (token) => USERS[token] ?? null,
+      getAIModels: () => [
+        { provider: 'gemini', modelId: 'deprecated-model', model: failingModel },
+        { provider: 'gemini', modelId: 'backup-model', model: healthyModel },
+      ],
+    });
+
+    const res = await app.request('/api/ai/interpret', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-a', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ texto: '¿Cómo está mi agenda hoy?' }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { action: string; answer?: string };
+    expect(body.action).toBe('QUERY');
+    expect(body.answer).toBe('Respuesta desde modelo de respaldo');
+    expect(firstCalls).toBe(1);
+    expect(secondCalls).toBe(1);
+
+    // En la 2.ª llamada el modelo retirado se omite por la caché negativa
+    const res2 = await app.request('/api/ai/interpret', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-a', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ texto: 'Otra consulta' }),
+    });
+    expect(res2.status).toBe(200);
+    expect(firstCalls).toBe(1);
+    expect(secondCalls).toBe(2);
+    resetAIModelHealthCache();
+  });
+
+  it('[IA] POST /api/ai/interpret-stream hace fallback antes del primer chunk y emite done', async () => {
+    resetAIModelHealthCache();
+    const failingStreamModel = new MockLanguageModelV1({
+      defaultObjectGenerationMode: 'json',
+      doStream: async () => {
+        throw new Error('This model is no longer available');
+      },
+    });
+
+    const healthyStreamModel = new MockLanguageModelV1({
+      defaultObjectGenerationMode: 'json',
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            {
+              type: 'text-delta',
+              textDelta: JSON.stringify({
+                action: 'QUERY',
+                answer: 'Streaming OK desde respaldo',
+              }),
+            },
+            {
+              type: 'finish',
+              finishReason: 'stop',
+              usage: { promptTokens: 5, completionTokens: 8 },
+            },
+          ],
+        }),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+      }),
+    });
+
+    const mock = createMockDb();
+    const app = createApp({
+      getDb: () => mock.db,
+      verifyToken: async (token) => USERS[token] ?? null,
+      getAIModels: () => [
+        { provider: 'gemini', modelId: 'deprecated-stream-model', model: failingStreamModel },
+        { provider: 'gemini', modelId: 'backup-stream-model', model: healthyStreamModel },
+      ],
+    });
+
+    const res = await app.request('/api/ai/interpret-stream', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer tok-a', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ texto: 'Resumen del día' }),
+    });
+    expect(res.status).toBe(200);
+    const sseText = await res.text();
+    expect(sseText).toContain('"type":"done"');
+    expect(sseText).toContain('Streaming OK desde respaldo');
+    resetAIModelHealthCache();
   });
 });

@@ -1,7 +1,28 @@
 import { Hono, type Context } from 'hono';
-import webpush from 'web-push';
+import * as webpushModule from 'web-push';
+import type { PushSubscription as WebPushSubscription } from 'web-push';
 import type { AppDeps, AppEnv } from '../lib/context';
 import { getSupabaseAdmin } from '../lib/supabase';
+
+type WebPushLib = typeof webpushModule;
+const webpush: WebPushLib =
+  (webpushModule as unknown as { default?: WebPushLib }).default ?? webpushModule;
+
+function normalizeVapidSubject(raw?: string): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return 'mailto:admin@familiagenda.app';
+  if (
+    trimmed.startsWith('mailto:') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://')
+  ) {
+    return trimmed;
+  }
+  if (trimmed.includes('@')) {
+    return `mailto:${trimmed}`;
+  }
+  return trimmed;
+}
 
 interface ReminderItem {
   id: string;
@@ -63,7 +84,7 @@ export function createCronRouter(deps?: AppDeps) {
       ''
     ).trim();
     const vapidPrivateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
-    const vapidSubject = (process.env.VAPID_SUBJECT || 'mailto:admin@familiagenda.app').trim();
+    const vapidSubject = normalizeVapidSubject(process.env.VAPID_SUBJECT);
 
     if (!customSender && (!vapidPublicKey || !vapidPrivateKey)) {
       return c.json({
@@ -82,7 +103,7 @@ export function createCronRouter(deps?: AppDeps) {
       customSender ??
       (async (subscription: Record<string, unknown>, payload: string) => {
         await webpush.sendNotification(
-          subscription as unknown as webpush.PushSubscription,
+          subscription as unknown as WebPushSubscription,
           payload
         );
       });

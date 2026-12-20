@@ -53,27 +53,92 @@ export async function isUserInFamily(
   };
 }
 
-export function resolveAIProvider(): { provider: string; model: LanguageModelV1 } | null {
-  const groqKey = process.env.GROQ_API_KEY;
+export interface AIProviderCandidate {
+  provider: string;
+  modelId: string;
+  model: LanguageModelV1;
+}
+
+export const DEFAULT_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest',
+] as const;
+
+const MODEL_SKIP_TTL_MS = 30 * 60_000;
+const unhealthyModels = new Map<string, number>();
+
+export function isPermanentModelError(err: unknown): boolean {
+  const message =
+    err instanceof Error ? `${err.name}: ${err.message}` : String(err ?? '');
+  return /no longer available|not found|deprecated|does not exist|\b404\b/i.test(
+    message
+  );
+}
+
+export function markAIModelUnhealthy(modelId: string, err: unknown): void {
+  if (!modelId || !isPermanentModelError(err)) return;
+  unhealthyModels.set(modelId, Date.now() + MODEL_SKIP_TTL_MS);
+}
+
+export function isAIModelTemporarilySkipped(modelId: string): boolean {
+  const expiresAt = unhealthyModels.get(modelId);
+  if (!expiresAt) return false;
+  if (Date.now() >= expiresAt) {
+    unhealthyModels.delete(modelId);
+    return false;
+  }
+  return true;
+}
+
+export function resetAIModelHealthCache(): void {
+  unhealthyModels.clear();
+}
+
+export function resolveAIProviders(): AIProviderCandidate[] {
+  const candidates: AIProviderCandidate[] = [];
+
+  const groqKey = process.env.GROQ_API_KEY?.trim();
   if (groqKey) {
     const groq = createGroq({ apiKey: groqKey });
-    return {
+    const modelId = process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile';
+    candidates.push({
       provider: 'groq',
-      model: groq('llama-3.3-70b-versatile'),
-    };
+      modelId,
+      model: groq(modelId),
+    });
   }
 
-  const googleKey =
-    process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY;
+  const googleKey = (
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    ''
+  ).trim();
   if (googleKey) {
     const google = createGoogleGenerativeAI({ apiKey: googleKey });
-    return {
-      provider: 'gemini',
-      model: google('gemini-2.0-flash'),
-    };
+    const preferred = process.env.GEMINI_MODEL?.trim();
+    const modelIds = Array.from(
+      new Set(
+        [preferred, ...DEFAULT_GEMINI_MODELS].filter(
+          (id): id is string => Boolean(id)
+        )
+      )
+    );
+    for (const modelId of modelIds) {
+      candidates.push({
+        provider: 'gemini',
+        modelId,
+        model: google(modelId),
+      });
+    }
   }
 
-  return null;
+  return candidates;
+}
+
+export function resolveAIProvider(): AIProviderCandidate | null {
+  return resolveAIProviders()[0] ?? null;
 }
 
 export type AppEnv = {
@@ -91,6 +156,7 @@ export type PushSender = (
 export type AppDeps = {
   getDb?: () => SupabaseClient;
   verifyToken?: (token: string, db: SupabaseClient) => Promise<AuthUser | null>;
-  getAIModel?: () => { provider: string; model: LanguageModelV1 } | null;
+  getAIModel?: () => { provider: string; model: LanguageModelV1; modelId?: string } | null;
+  getAIModels?: () => AIProviderCandidate[];
   sendPush?: PushSender;
 } & Partial<AppBindings>;

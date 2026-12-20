@@ -1,6 +1,5 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { generateObject, streamObject } from 'ai';
 import {
   AIOptimizationSchema,
   AIProactiveInsightsSchema,
@@ -9,13 +8,24 @@ import {
   AIRoutineAnalysisSchema,
   AuraActionSchema,
 } from '../../src/shared/schemas';
-import type { AppDeps, AppEnv } from '../lib/context';
-import { getUserFamilyMembership, isUserInFamily, resolveAIProvider } from '../lib/context';
+import {
+  generateObjectWithFallback,
+  streamObjectWithFallback,
+} from '../lib/aiRunner';
+import type { AIProviderCandidate, AppDeps, AppEnv } from '../lib/context';
+import { getUserFamilyMembership, isUserInFamily, resolveAIProviders } from '../lib/context';
 
 export function createAIRouter(deps?: AppDeps) {
   const router = new Hono<AppEnv>();
 
-  const getModel = () => (deps?.getAIModel ? deps.getAIModel() : resolveAIProvider());
+  const getModels = (): AIProviderCandidate[] => {
+    if (deps?.getAIModels) return deps.getAIModels();
+    if (deps?.getAIModel) {
+      const m = deps.getAIModel();
+      return m ? [{ provider: m.provider, modelId: m.modelId ?? m.provider, model: m.model }] : [];
+    }
+    return resolveAIProviders();
+  };
 
   async function loadUserEvents(
     db: AppEnv['Variables']['db'],
@@ -170,8 +180,8 @@ export function createAIRouter(deps?: AppDeps) {
   }
 
   router.post('/interpret-stream', async (c) => {
-    const ai = getModel();
-    if (!ai) {
+    const models = getModels();
+    if (models.length === 0) {
       return c.json(
         { detail: 'No hay ninguna API de IA configurada (GROQ_API_KEY o GEMINI_API_KEY).' },
         503
@@ -198,26 +208,27 @@ export function createAIRouter(deps?: AppDeps) {
 
     return streamSSE(c, async (stream) => {
       try {
-        const result = streamObject({
-          model: ai.model,
-          schema: AuraActionSchema,
-          prompt,
-          temperature: 0.2,
-        });
+        const res = await streamObjectWithFallback(
+          models,
+          {
+            schema: AuraActionSchema,
+            prompt,
+            temperature: 0.2,
+          },
+          async (partial) => {
+            const p = partial as { title?: string; answer?: string };
+            await stream.writeSSE({
+              data: JSON.stringify({
+                type: 'token',
+                value: p.title || p.answer || '',
+                partial,
+              }),
+            });
+          }
+        );
 
-        for await (const partial of result.partialObjectStream) {
-          await stream.writeSSE({
-            data: JSON.stringify({
-              type: 'token',
-              value: partial.title || partial.answer || '',
-              partial,
-            }),
-          });
-        }
-
-        const finalObj = await result.object;
         await stream.writeSSE({
-          data: JSON.stringify({ type: 'done', result: finalObj }),
+          data: JSON.stringify({ type: 'done', result: res.object }),
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Error procesando con IA';
@@ -229,8 +240,8 @@ export function createAIRouter(deps?: AppDeps) {
   });
 
   router.post('/interpret', async (c) => {
-    const ai = getModel();
-    if (!ai) {
+    const models = getModels();
+    if (models.length === 0) {
       return c.json(
         { detail: 'No hay ninguna API de IA configurada (GROQ_API_KEY o GEMINI_API_KEY).' },
         503
@@ -249,8 +260,7 @@ export function createAIRouter(deps?: AppDeps) {
     const eventsToday = await loadUserEvents(db, user.id, fromIso, toIso);
 
     try {
-      const { object } = await generateObject({
-        model: ai.model,
+      const { object } = await generateObjectWithFallback(models, {
         schema: AuraActionSchema,
         prompt: buildAuraPrompt(
           parsed.data.texto,
@@ -270,8 +280,8 @@ export function createAIRouter(deps?: AppDeps) {
   });
 
   router.post('/propose-edit', async (c) => {
-    const ai = getModel();
-    if (!ai) {
+    const models = getModels();
+    if (models.length === 0) {
       return c.json({ detail: 'No hay ninguna API de IA configurada.' }, 503);
     }
 
@@ -333,8 +343,7 @@ export function createAIRouter(deps?: AppDeps) {
     ].join('\n\n');
 
     try {
-      const { object } = await generateObject({
-        model: ai.model,
+      const { object } = await generateObjectWithFallback(models, {
         schema: AIProposeEditSchema,
         prompt,
         temperature: 0.2,
@@ -349,8 +358,8 @@ export function createAIRouter(deps?: AppDeps) {
   });
 
   router.post('/analyze-routine', async (c) => {
-    const ai = getModel();
-    if (!ai) {
+    const models = getModels();
+    if (models.length === 0) {
       return c.json({ detail: 'No hay ninguna API de IA configurada.' }, 503);
     }
 
@@ -376,8 +385,7 @@ export function createAIRouter(deps?: AppDeps) {
     }
 
     try {
-      const { object } = await generateObject({
-        model: ai.model,
+      const { object } = await generateObjectWithFallback(models, {
         schema: AIRoutineAnalysisSchema,
         prompt: [
           `Analiza la rutina familiar del último mes en español.`,
@@ -398,8 +406,8 @@ export function createAIRouter(deps?: AppDeps) {
   });
 
   router.post('/optimize-schedule', async (c) => {
-    const ai = getModel();
-    if (!ai) {
+    const models = getModels();
+    if (models.length === 0) {
       return c.json({ detail: 'No hay ninguna API de IA configurada.' }, 503);
     }
 
@@ -423,15 +431,14 @@ export function createAIRouter(deps?: AppDeps) {
           tiempo_libre_ganado: '0 horas',
         },
         eventos_analizados: 0,
-        provider: ai.provider,
+        provider: models[0].provider,
       });
     }
 
     try {
       const localNowDesc = formatLocalNow(parsed.data.timezone, parsed.data.tzOffset ?? 0);
       const offsetStr = formatUtcOffset(parsed.data.tzOffset ?? 0);
-      const { object } = await generateObject({
-        model: ai.model,
+      const res = await generateObjectWithFallback(models, {
         schema: AIOptimizationSchema,
         prompt: [
           `Eres un experto en productividad familiar. Fecha y hora LOCAL actual del usuario: ${localNowDesc}.`,
@@ -444,9 +451,9 @@ export function createAIRouter(deps?: AppDeps) {
       });
 
       return c.json({
-        optimizacion: object,
+        optimizacion: res.object,
         eventos_analizados: events.length,
-        provider: ai.provider,
+        provider: res.provider,
       });
     } catch (err) {
       return c.json(
@@ -457,8 +464,8 @@ export function createAIRouter(deps?: AppDeps) {
   });
 
   router.get('/proactive-insights', async (c) => {
-    const ai = getModel();
-    if (!ai) {
+    const models = getModels();
+    if (models.length === 0) {
       return c.json({ insights: [] });
     }
 
@@ -482,8 +489,7 @@ export function createAIRouter(deps?: AppDeps) {
     }
 
     try {
-      const { object } = await generateObject({
-        model: ai.model,
+      const { object } = await generateObjectWithFallback(models, {
         schema: AIProactiveInsightsSchema,
         prompt: [
           `Eres Aura, compañera IA familiar cálida y proactiva.`,
