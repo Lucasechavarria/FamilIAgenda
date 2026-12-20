@@ -33,8 +33,8 @@ Importa el repositorio en Vercel (detecta automáticamente Vite + `api/index.ts`
 ### Asistente IA (*Aura*) — al menos una
 | Variable | Descripción |
 | --- | --- |
-| `GROQ_API_KEY` | Proveedor primario (`llama-3.3-70b-versatile`) |
-| `GEMINI_API_KEY` (o `GOOGLE_GENERATIVE_AI_API_KEY`) | Proveedor alternativo (`gemini-2.0-flash`) |
+| `GROQ_API_KEY` | Proveedor primario (`llama-3.3-70b-versatile`, opcional `GROQ_MODEL`) |
+| `GEMINI_API_KEY` (o `GOOGLE_GENERATIVE_AI_API_KEY`) | Proveedor Gemini con fallback automático (`gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-flash-lite-latest` → `gemini-flash-latest`; configurable vía `GEMINI_MODEL`) |
 
 ### Opcionales: Web Push y Cron de Recordatorios
 | Variable | Descripción |

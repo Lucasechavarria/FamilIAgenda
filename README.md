@@ -10,7 +10,7 @@
 - **Métricas y Reportes:** Recharts + jsPDF / jspdf-autotable
 - **Backend Serverless:** Hono + Zod (contratos compartidos en `src/shared/schemas.ts`) desplegado en Vercel Functions (`/api/index.ts`)
 - **Base de Datos y Auth:** Supabase (Auth + PostgreSQL + RLS estricto + Realtime)
-- **IA (*Aura*):** Vercel AI SDK con Structured Outputs (Groq `llama-3.3-70b-versatile` o Google Gemini `gemini-2.0-flash`)
+- **IA (*Aura*):** Vercel AI SDK con Structured Outputs y fallback automático (Groq `llama-3.3-70b-versatile` o Google Gemini `gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-flash-lite-latest` → `gemini-flash-latest`)
 - **Testing:** Vitest + Testing Library
 
 ## Configuración Inicial
