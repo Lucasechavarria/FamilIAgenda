@@ -5,7 +5,7 @@
 -- =============================================================================
 
 -- 0. Extensiones necesarias
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+CREATE EXTENSION IF NOT EXISTS "pgcrypto" WITH SCHEMA extensions;
 
 -- =============================================================================
 -- 1. TABLAS
@@ -139,6 +139,13 @@ CREATE INDEX IF NOT EXISTS idx_tasks_family_due ON public.tasks(family_id, due_d
 CREATE INDEX IF NOT EXISTS idx_tasks_parent_id ON public.tasks(parent_id);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_family_created ON public.chat_messages(family_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notification_subs_user ON public.notification_subscriptions(user_id);
+CREATE INDEX IF NOT EXISTS idx_families_created_by ON public.families(created_by);
+CREATE INDEX IF NOT EXISTS idx_events_assigned_to ON public.events(assigned_to_id);
+CREATE INDEX IF NOT EXISTS idx_events_completed_by ON public.events(completed_by_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_assigned_to ON public.tasks(assigned_to_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_created_by ON public.tasks(created_by_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_completed_by ON public.tasks(completed_by_id);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_user_id ON public.chat_messages(user_id);
 
 -- =============================================================================
 -- 3. FUNCIONES Y TRIGGERS (SECURITY DEFINER)
@@ -207,6 +214,11 @@ AS $$
   );
 $$;
 
+REVOKE ALL ON FUNCTION public.is_family_member(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_family_member(uuid) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.is_family_admin(uuid, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_family_admin(uuid, boolean) TO authenticated, service_role;
+
 -- Otorga XP atómicamente al usuario y opcionalmente a la familia
 CREATE OR REPLACE FUNCTION public.award_xp(
   target_user_id uuid,
@@ -248,9 +260,10 @@ GRANT EXECUTE ON FUNCTION public.award_xp(uuid, uuid, integer) TO service_role;
 CREATE OR REPLACE FUNCTION public.protect_profile_sensitive_columns()
 RETURNS trigger
 LANGUAGE plpgsql
+SET search_path = public
 AS $$
 BEGIN
-  IF (current_setting('role', true) = 'authenticated' OR auth.role() = 'authenticated') THEN
+  IF current_setting('role', true) = 'authenticated' THEN
     IF NEW.points IS DISTINCT FROM OLD.points
       OR NEW.level IS DISTINCT FROM OLD.level
       OR NEW.email IS DISTINCT FROM OLD.email THEN
@@ -271,9 +284,10 @@ CREATE TRIGGER trg_protect_profile_sensitive_columns
 CREATE OR REPLACE FUNCTION public.protect_family_sensitive_columns()
 RETURNS trigger
 LANGUAGE plpgsql
+SET search_path = public
 AS $$
 BEGIN
-  IF (current_setting('role', true) = 'authenticated' OR auth.role() = 'authenticated') THEN
+  IF current_setting('role', true) = 'authenticated' THEN
     IF NEW.total_points IS DISTINCT FROM OLD.total_points
       OR NEW.created_by IS DISTINCT FROM OLD.created_by THEN
       RAISE EXCEPTION 'No tienes permiso para modificar total_points o created_by directamente.'
@@ -324,25 +338,36 @@ ALTER TABLE public.tasks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.chat_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.notification_subscriptions ENABLE ROW LEVEL SECURITY;
 
+REVOKE ALL ON TABLE
+  public.profiles,
+  public.families,
+  public.family_members,
+  public.events,
+  public.event_shares,
+  public.tasks,
+  public.chat_messages,
+  public.notification_subscriptions
+FROM anon;
+
 -- PROFILES
 DROP POLICY IF EXISTS profiles_select_self_or_family ON public.profiles;
 CREATE POLICY profiles_select_self_or_family ON public.profiles
   FOR SELECT TO authenticated
   USING (
-    id = auth.uid()
+    id = (select auth.uid())
     OR EXISTS (
       SELECT 1
       FROM public.family_members fm_me
       JOIN public.family_members fm_other ON fm_me.family_id = fm_other.family_id
-      WHERE fm_me.user_id = auth.uid() AND fm_other.user_id = profiles.id
+      WHERE fm_me.user_id = (select auth.uid()) AND fm_other.user_id = profiles.id
     )
   );
 
 DROP POLICY IF EXISTS profiles_update_own ON public.profiles;
 CREATE POLICY profiles_update_own ON public.profiles
   FOR UPDATE TO authenticated
-  USING (id = auth.uid())
-  WITH CHECK (id = auth.uid());
+  USING (id = (select auth.uid()))
+  WITH CHECK (id = (select auth.uid()));
 
 -- FAMILIES
 DROP POLICY IF EXISTS families_select_member ON public.families;
@@ -353,7 +378,7 @@ CREATE POLICY families_select_member ON public.families
 DROP POLICY IF EXISTS families_insert_auth ON public.families;
 CREATE POLICY families_insert_auth ON public.families
   FOR INSERT TO authenticated
-  WITH CHECK (created_by = auth.uid());
+  WITH CHECK (created_by = (select auth.uid()));
 
 DROP POLICY IF EXISTS families_update_admin ON public.families;
 CREATE POLICY families_update_admin ON public.families
@@ -365,23 +390,23 @@ CREATE POLICY families_update_admin ON public.families
 DROP POLICY IF EXISTS family_members_select_member ON public.family_members;
 CREATE POLICY family_members_select_member ON public.family_members
   FOR SELECT TO authenticated
-  USING (user_id = auth.uid() OR public.is_family_member(family_id));
+  USING (user_id = (select auth.uid()) OR public.is_family_member(family_id));
 
 DROP POLICY IF EXISTS family_members_delete_self_or_admin ON public.family_members;
 CREATE POLICY family_members_delete_self_or_admin ON public.family_members
   FOR DELETE TO authenticated
-  USING (user_id = auth.uid() OR public.is_family_admin(family_id, false));
+  USING (user_id = (select auth.uid()) OR public.is_family_admin(family_id, false));
 
 -- EVENTS (protege eventos private/invisible incluso vía API directa)
 DROP POLICY IF EXISTS events_select ON public.events;
 CREATE POLICY events_select ON public.events
   FOR SELECT TO authenticated
   USING (
-    owner_id = auth.uid()
-    OR assigned_to_id = auth.uid()
+    owner_id = (select auth.uid())
+    OR assigned_to_id = (select auth.uid())
     OR EXISTS (
       SELECT 1 FROM public.event_shares es
-      WHERE es.event_id = events.id AND es.shared_with_user_id = auth.uid()
+      WHERE es.event_id = events.id AND es.shared_with_user_id = (select auth.uid())
     )
     OR (
       family_id IS NOT NULL
@@ -394,7 +419,7 @@ DROP POLICY IF EXISTS events_insert_own ON public.events;
 CREATE POLICY events_insert_own ON public.events
   FOR INSERT TO authenticated
   WITH CHECK (
-    owner_id = auth.uid()
+    owner_id = (select auth.uid())
     AND (family_id IS NULL OR public.is_family_member(family_id))
   );
 
@@ -402,11 +427,11 @@ DROP POLICY IF EXISTS events_update_allowed ON public.events;
 CREATE POLICY events_update_allowed ON public.events
   FOR UPDATE TO authenticated
   USING (
-    owner_id = auth.uid()
+    owner_id = (select auth.uid())
     OR EXISTS (
       SELECT 1 FROM public.event_shares es
       WHERE es.event_id = events.id
-        AND es.shared_with_user_id = auth.uid()
+        AND es.shared_with_user_id = (select auth.uid())
         AND es.can_edit = true
     )
     OR (
@@ -416,11 +441,11 @@ CREATE POLICY events_update_allowed ON public.events
     )
   )
   WITH CHECK (
-    owner_id = auth.uid()
+    owner_id = (select auth.uid())
     OR EXISTS (
       SELECT 1 FROM public.event_shares es
       WHERE es.event_id = events.id
-        AND es.shared_with_user_id = auth.uid()
+        AND es.shared_with_user_id = (select auth.uid())
         AND es.can_edit = true
     )
     OR (
@@ -434,7 +459,7 @@ DROP POLICY IF EXISTS events_delete_allowed ON public.events;
 CREATE POLICY events_delete_allowed ON public.events
   FOR DELETE TO authenticated
   USING (
-    owner_id = auth.uid()
+    owner_id = (select auth.uid())
     OR (
       family_id IS NOT NULL
       AND visibility = 'family'
@@ -447,10 +472,10 @@ DROP POLICY IF EXISTS event_shares_select ON public.event_shares;
 CREATE POLICY event_shares_select ON public.event_shares
   FOR SELECT TO authenticated
   USING (
-    shared_with_user_id = auth.uid()
+    shared_with_user_id = (select auth.uid())
     OR EXISTS (
       SELECT 1 FROM public.events e
-      WHERE e.id = event_shares.event_id AND e.owner_id = auth.uid()
+      WHERE e.id = event_shares.event_id AND e.owner_id = (select auth.uid())
     )
   );
 
@@ -460,7 +485,7 @@ CREATE POLICY event_shares_insert_owner ON public.event_shares
   WITH CHECK (
     EXISTS (
       SELECT 1 FROM public.events e
-      WHERE e.id = event_shares.event_id AND e.owner_id = auth.uid()
+      WHERE e.id = event_shares.event_id AND e.owner_id = (select auth.uid())
     )
   );
 
@@ -470,7 +495,7 @@ CREATE POLICY event_shares_delete_owner ON public.event_shares
   USING (
     EXISTS (
       SELECT 1 FROM public.events e
-      WHERE e.id = event_shares.event_id AND e.owner_id = auth.uid()
+      WHERE e.id = event_shares.event_id AND e.owner_id = (select auth.uid())
     )
   );
 
@@ -483,7 +508,7 @@ CREATE POLICY tasks_select_family ON public.tasks
 DROP POLICY IF EXISTS tasks_insert_family ON public.tasks;
 CREATE POLICY tasks_insert_family ON public.tasks
   FOR INSERT TO authenticated
-  WITH CHECK (created_by_id = auth.uid() AND public.is_family_member(family_id));
+  WITH CHECK (created_by_id = (select auth.uid()) AND public.is_family_member(family_id));
 
 DROP POLICY IF EXISTS tasks_update_family ON public.tasks;
 CREATE POLICY tasks_update_family ON public.tasks
@@ -505,14 +530,14 @@ CREATE POLICY chat_messages_select_family ON public.chat_messages
 DROP POLICY IF EXISTS chat_messages_insert_own ON public.chat_messages;
 CREATE POLICY chat_messages_insert_own ON public.chat_messages
   FOR INSERT TO authenticated
-  WITH CHECK (user_id = auth.uid() AND public.is_family_member(family_id));
+  WITH CHECK (user_id = (select auth.uid()) AND public.is_family_member(family_id));
 
 -- NOTIFICATION_SUBSCRIPTIONS
 DROP POLICY IF EXISTS notif_subs_all_own ON public.notification_subscriptions;
 CREATE POLICY notif_subs_all_own ON public.notification_subscriptions
   FOR ALL TO authenticated
-  USING (user_id = auth.uid())
-  WITH CHECK (user_id = auth.uid());
+  USING (user_id = (select auth.uid()))
+  WITH CHECK (user_id = (select auth.uid()));
 
 -- =============================================================================
 -- 5. SUPABASE REALTIME
