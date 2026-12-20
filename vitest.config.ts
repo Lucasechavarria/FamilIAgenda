@@ -3,11 +3,14 @@ import react from '@vitejs/plugin-react';
 import tsconfigPaths from 'vite-tsconfig-paths';
 
 export default defineConfig({
-  plugins: [react(), tsconfigPaths()],
+  plugins: [tsconfigPaths(), react()],
   test: {
     globals: true,
     environment: 'jsdom',
     setupFiles: ['./src/__tests__/vitest.setup.ts'],
-    include: ['src/__tests__/**/*.{test,spec}.{ts,tsx}'],
+    include: [
+      'src/__tests__/**/*.{test,spec}.{ts,tsx}',
+      'server/__tests__/**/*.{test,spec}.ts',
+    ],
   },
 });

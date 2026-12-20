@@ -1,208 +1,441 @@
 import axios from 'axios';
-// v1.1.0 - Estabilización de Capa de Red
-import { CalendarEvent, Family, AIOptimizationResponse, AIEventProposal, Task } from '../types';
+import { supabase } from '../lib/supabase';
+import { getTimezoneOffsetMinutes } from '../lib/dateUtils';
+import type {
+  AIOptimizationResponse,
+  AIProactiveInsightsResponse,
+  AIProposeEditResponse,
+  AIRoutineAnalysis,
+  AuraAction,
+  CalendarEvent,
+  ChatMessage,
+  EventCreateInput,
+  EventShare,
+  EventShareCreateInput,
+  EventUpdateInput,
+  Family,
+  FamilyMember,
+  MetricsData,
+  MetricsRange,
+  NotificationSubscribeInput,
+  ProfileUpdateInput,
+  SearchResults,
+  Task,
+  TaskCreateInput,
+  TaskUpdateInput,
+  UserProfile,
+} from '../types';
 
-// Configuración base de Axios
-const getBaseUrl = () => {
-  if (import.meta.env.VITE_API_URL) {
-    let url = import.meta.env.VITE_API_URL;
-    if (url.endsWith('/')) url = url.slice(0, -1);
-    return url.includes('/api') ? url : `${url}/api`;
+const getBaseUrl = (): string => {
+  const configured = import.meta.env.VITE_API_URL as string | undefined;
+  if (configured && configured.trim().length > 0) {
+    const trimmed = configured.trim().replace(/\/$/, '');
+    return trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
   }
-  return 'http://localhost:8000/api';
+  return '/api';
 };
 
-const api = axios.create({
+export const apiClient = axios.create({
   baseURL: getBaseUrl(),
+  timeout: 25_000,
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
-// Interceptor para inyectar el token de autenticación automáticamente
-api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('access_token');
+let unauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+}
+
+export async function getAccessToken(): Promise<string | null> {
+  if (!supabase) return null;
+  const { data } = await supabase.auth.getSession();
+  return data.session?.access_token ?? null;
+}
+
+// Interceptor de request: inyecta el token vigente de Supabase Auth
+apiClient.interceptors.request.use(async (config) => {
+  const token = await getAccessToken();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
 
-// Caché simple para evitar parsear localStorage en cada petición
-let cachedFamilyId: number | null = null;
-
-const getFamilyId = () => {
-  if (cachedFamilyId) return cachedFamilyId;
-  const userStr = localStorage.getItem('user_profile');
-  if (userStr) {
-    try {
-      const user = JSON.parse(userStr);
-      cachedFamilyId = user.family_id;
-      return cachedFamilyId;
-    } catch (e) {
-      return null;
+// Interceptor de response: cierra sesión limpiamente ante 401
+apiClient.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (axios.isAxiosError(error) && error.response?.status === 401) {
+      unauthorizedHandler?.();
     }
+    return Promise.reject(error);
   }
-  return null;
+);
+
+export function extractApiError(error: unknown, fallback = 'Ocurrió un error inesperado'): string {
+  if (axios.isAxiosError(error)) {
+    const data = error.response?.data as { detail?: string; message?: string } | undefined;
+    if (typeof data?.detail === 'string') return data.detail;
+    if (typeof data?.message === 'string') return data.message;
+    if (error.message) return error.message;
+  }
+  if (error instanceof Error) return error.message;
+  return fallback;
+}
+
+// =============================================================================
+// Perfil / Auth API
+// =============================================================================
+
+export const profileService = {
+  getMe: async (): Promise<UserProfile> => {
+    const { data } = await apiClient.get<UserProfile>('/auth/me');
+    return data;
+  },
+
+  updateMe: async (payload: ProfileUpdateInput): Promise<UserProfile> => {
+    const { data } = await apiClient.patch<UserProfile>('/auth/me', payload);
+    return data;
+  },
 };
 
-export const calendarService = {
-  getEvent: async (id: number): Promise<CalendarEvent> => {
-    const response = await api.get(`/events/${id}`);
-    return response.data;
+// =============================================================================
+// Familia
+// =============================================================================
+
+export const familyService = {
+  createFamily: async (name: string): Promise<Family> => {
+    const { data } = await apiClient.post<Family>('/families', { name });
+    return data;
   },
 
-  getEvents: async (): Promise<CalendarEvent[]> => {
-    try {
-      const familyId = getFamilyId();
-      if (!familyId) return [];
-      const response = await api.get(`/events/?family_id=${familyId}`);
-      return Array.isArray(response.data) ? response.data : [];
-    } catch (error) {
-      if (axios.isAxiosError(error) && error.response?.status === 404) return [];
-      console.error("Error fetching events:", error);
-      return [];
-    }
-  },
-
-  createEvent: async (event: Omit<CalendarEvent, 'id'>): Promise<CalendarEvent> => {
-    const response = await api.post('/events/', {
-      ...event,
-      family_id: getFamilyId()
-    });
-    return response.data;
-  },
-
-  updateEvent: async (id: number, event: Partial<CalendarEvent>): Promise<CalendarEvent> => {
-    const response = await api.patch(`/events/${id}`, event);
-    return response.data;
-  },
-
-  deleteEvent: async (id: number): Promise<void> => {
-    await api.delete(`/events/${id}`);
-  },
-
-  interpretEvent: async (textInput: string): Promise<AIEventProposal> => {
-    const response = await api.post('/ai/interpretar', { texto: textInput });
-    return response.data;
-  },
-
-  interpretEventStream: async (
-    textInput: string, 
-    onToken: (token: string) => void,
-    onDone: (result: AIEventProposal) => void,
-    onError: (error: string) => void
-  ) => {
-    const baseUrl = getBaseUrl();
-    const token = localStorage.getItem('access_token') || "";
-    try {
-      const response = await fetch(`${baseUrl}/ai/interpretar-stream`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ texto: textInput })
-      });
-      if (!response.ok) throw new Error("Error en la conexión con la IA");
-      if (!response.body) throw new Error("No se recibió flujo de datos");
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split('\n');
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6);
-            if (data === '[DONE]') break;
-            try {
-              const parsed = JSON.parse(data);
-              if (parsed.token) onToken(parsed.token);
-              if (parsed.proposal) onDone(parsed.proposal);
-            } catch (e) {}
-          }
-        }
-      }
-    } catch (error: any) {
-      onError(error.message);
-    }
-  },
-
-  proposeEdit: async (eventId: number, text: string): Promise<Partial<CalendarEvent>> => {
-    const response = await api.post(`/ai/propose-edit?event_id=${eventId}`, { texto: text });
-    return response.data;
-  },
-
-  getProactiveInsights: async (): Promise<{ insights: any[] }> => {
-    const response = await api.get('/ai/proactive-insights');
-    return response.data;
-  },
-
-  applyProactiveAction: async (actionId: string, payload: any): Promise<any> => {
-    const response = await api.post(`/ai/apply-action/${actionId}`, payload);
-    return response.data;
-  },
-
-  optimizeSchedule: async (text: string): Promise<AIOptimizationResponse> => {
-    const response = await api.post('/ai/optimizar-calendario', { texto: text });
-    return response.data.optimizacion;
+  joinFamily: async (invitation_code: string): Promise<Family> => {
+    const { data } = await apiClient.post<Family>('/families/join', { invitation_code });
+    return data;
   },
 
   getCurrentFamily: async (): Promise<Family> => {
-    const response = await api.get('/auth/familia/mi-familia');
-    return response.data;
+    const { data } = await apiClient.get<Family>('/families/current');
+    return data;
   },
 
-  getFamilyMembers: async (): Promise<any[]> => {
-    const response = await api.get('/auth/familia/miembros');
-    return response.data;
+  getMembers: async (): Promise<FamilyMember[]> => {
+    const { data } = await apiClient.get<FamilyMember[]>('/families/members');
+    return Array.isArray(data) ? data : [];
   },
 
-  registerNotificationToken: async (token: string, userId: string) => {
+  regenerateCode: async (): Promise<Family> => {
+    const { data } = await apiClient.post<Family>('/families/regenerate-code');
+    return data;
+  },
+
+  leaveFamily: async (): Promise<{ message: string }> => {
+    const { data } = await apiClient.post<{ message: string }>('/families/leave');
+    return data;
+  },
+
+  removeMember: async (userId: string): Promise<void> => {
+    await apiClient.delete(`/families/members/${encodeURIComponent(userId)}`);
+  },
+};
+
+// =============================================================================
+// Calendario / Eventos
+// =============================================================================
+
+export const calendarService = {
+  getEvents: async (range?: { start?: string; end?: string }): Promise<CalendarEvent[]> => {
+    const params = new URLSearchParams();
+    if (range?.start) params.set('start', range.start);
+    if (range?.end) params.set('end', range.end);
+    const qs = params.toString();
+    const { data } = await apiClient.get<CalendarEvent[]>(qs ? `/events?${qs}` : '/events');
+    return Array.isArray(data) ? data : [];
+  },
+
+  getEvent: async (id: string): Promise<CalendarEvent> => {
+    const { data } = await apiClient.get<CalendarEvent>(`/events/${id}`);
+    return data;
+  },
+
+  createEvent: async (event: EventCreateInput): Promise<CalendarEvent> => {
+    const { data } = await apiClient.post<CalendarEvent>('/events', event);
+    return data;
+  },
+
+  updateEvent: async (id: string, event: EventUpdateInput): Promise<CalendarEvent> => {
+    const { data } = await apiClient.patch<CalendarEvent>(`/events/${id}`, event);
+    return data;
+  },
+
+  deleteEvent: async (id: string): Promise<void> => {
+    await apiClient.delete(`/events/${id}`);
+  },
+
+  completeEvent: async (id: string): Promise<CalendarEvent> => {
+    const { data } = await apiClient.post<CalendarEvent>(`/events/${id}/complete`);
+    return data;
+  },
+
+  assignEvent: async (id: string, assigned_to_id: string): Promise<CalendarEvent> => {
+    const { data } = await apiClient.post<CalendarEvent>(`/events/${id}/assign`, {
+      assigned_to_id,
+    });
+    return data;
+  },
+
+  getEventShares: async (eventId: string): Promise<EventShare[]> => {
+    const { data } = await apiClient.get<EventShare[]>(`/events/${encodeURIComponent(eventId)}/shares`);
+    return Array.isArray(data) ? data : [];
+  },
+
+  shareEvent: async (eventId: string, payload: EventShareCreateInput): Promise<EventShare> => {
+    const { data } = await apiClient.post<EventShare>(
+      `/events/${encodeURIComponent(eventId)}/share`,
+      payload
+    );
+    return data;
+  },
+
+  unshareEvent: async (eventId: string, shareId: string): Promise<void> => {
+    await apiClient.delete(
+      `/events/${encodeURIComponent(eventId)}/shares/${encodeURIComponent(shareId)}`
+    );
+  },
+};
+
+// =============================================================================
+// Tareas
+// =============================================================================
+
+export const taskService = {
+  getTasks: async (filters?: { status?: string; date?: string }): Promise<Task[]> => {
+    const params = new URLSearchParams();
+    if (filters?.status) params.append('status', filters.status);
+    if (filters?.date) {
+      params.append('date', filters.date);
+      params.append('tzOffset', String(getTimezoneOffsetMinutes()));
+    }
+    const qs = params.toString();
+    const { data } = await apiClient.get<Task[]>(qs ? `/tasks?${qs}` : '/tasks');
+    return Array.isArray(data) ? data : [];
+  },
+
+  createTask: async (task: TaskCreateInput): Promise<Task> => {
+    const { data } = await apiClient.post<Task>('/tasks', task);
+    return data;
+  },
+
+  updateTask: async (id: string, task: TaskUpdateInput): Promise<Task> => {
+    const { data } = await apiClient.patch<Task>(`/tasks/${id}`, task);
+    return data;
+  },
+
+  completeTask: async (id: string): Promise<Task> => {
+    const { data } = await apiClient.post<Task>(`/tasks/${id}/complete`);
+    return data;
+  },
+
+  deleteTask: async (id: string): Promise<void> => {
+    await apiClient.delete(`/tasks/${id}`);
+  },
+};
+
+// =============================================================================
+// Métricas
+// =============================================================================
+
+export const metricsService = {
+  getMetrics: async (range: MetricsRange = 'month'): Promise<MetricsData> => {
+    const { data } = await apiClient.get<MetricsData>(
+      `/metrics?range=${range}&tzOffset=${getTimezoneOffsetMinutes()}`
+    );
+    return data;
+  },
+};
+
+// =============================================================================
+// Búsqueda Global
+// =============================================================================
+
+export const searchService = {
+  search: async (
+    query: string,
+    types?: Array<'events' | 'tasks' | 'chat'>,
+    limit = 8
+  ): Promise<SearchResults> => {
+    const params = new URLSearchParams({ q: query, limit: String(limit) });
+    if (types && types.length > 0) params.set('types', types.join(','));
+    const { data } = await apiClient.get<SearchResults>(`/search?${params.toString()}`);
+    return data;
+  },
+};
+
+// =============================================================================
+// Chat
+// =============================================================================
+
+export const chatService = {
+  getHistory: async (familyId: string): Promise<ChatMessage[]> => {
+    const { data } = await apiClient.get<ChatMessage[]>(`/chat/history/${familyId}`);
+    return Array.isArray(data) ? data : [];
+  },
+
+  sendMessage: async (family_id: string, content: string): Promise<ChatMessage> => {
+    const { data } = await apiClient.post<ChatMessage>('/chat/messages', {
+      family_id,
+      content,
+    });
+    return data;
+  },
+};
+
+// =============================================================================
+// Inteligencia Artificial (Aura)
+// =============================================================================
+
+function getClientTimezonePayload() {
+  let timezone = 'UTC';
+  try {
+    timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    timezone = 'UTC';
+  }
+  return {
+    timezone,
+    tzOffset: getTimezoneOffsetMinutes(),
+  };
+}
+
+export const aiService = {
+  interpret: async (texto: string): Promise<AuraAction> => {
+    const { data } = await apiClient.post<AuraAction>('/ai/interpret', {
+      texto,
+      ...getClientTimezonePayload(),
+    });
+    return data;
+  },
+
+  interpretStream: async (
+    textInput: string,
+    onToken: (token: string, partial?: Partial<AuraAction>) => void,
+    onDone: (result: AuraAction) => void,
+    onError: (error: string) => void
+  ): Promise<void> => {
+    const baseUrl = getBaseUrl();
+    const token = await getAccessToken();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
     try {
-      await api.post('/notifications/register-token', {
-        token,
-        device_info: {
-          user_agent: navigator.userAgent,
-          platform: navigator.platform
-        }
+      const response = await fetch(`${baseUrl}/ai/interpret-stream`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ texto: textInput, ...getClientTimezonePayload() }),
       });
+
+      if (!response.ok) {
+        const errBody = (await response.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(errBody?.detail || 'No se pudo conectar con Aura.');
+      }
+
+      if (!response.body) {
+        throw new Error('La respuesta no contiene un flujo de datos.');
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        // Split SSE frames preserving incomplete trailing chunk
+        const frames = buffer.split(/\r?\n\r?\n/);
+        buffer = frames.pop() ?? '';
+
+        for (const frame of frames) {
+          const lines = frame.split(/\r?\n/);
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const rawData = line.slice(5).trim();
+            if (!rawData || rawData === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(rawData) as {
+                type?: 'token' | 'done' | 'error';
+                value?: string;
+                partial?: Partial<AuraAction>;
+                result?: AuraAction;
+                message?: string;
+              };
+              if (parsed.type === 'token') {
+                onToken(parsed.value ?? '', parsed.partial);
+              } else if (parsed.type === 'done' && parsed.result) {
+                onDone(parsed.result);
+              } else if (parsed.type === 'error') {
+                onError(parsed.message || 'Error en respuesta de Aura.');
+              }
+            } catch {
+              // Ignorar líneas SSE no JSON
+            }
+          }
+        }
+      }
     } catch (error) {
-      console.error("Error registrando token:", error);
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        onError('La solicitud a Aura tardó demasiado. Intenta nuevamente.');
+      } else {
+        onError(error instanceof Error ? error.message : 'Error de conexión con Aura.');
+      }
+    } finally {
+      clearTimeout(timer);
     }
   },
 
-  getMetrics: async (range: string = 'month'): Promise<any> => {
-    const response = await api.get(`/metrics/?range=${range}`);
-    return response.data;
-  }
+  proposeEdit: async (eventId: string, texto: string): Promise<AIProposeEditResponse> => {
+    const { data } = await apiClient.post<AIProposeEditResponse>(
+      `/ai/propose-edit?event_id=${encodeURIComponent(eventId)}`,
+      { texto, ...getClientTimezonePayload() }
+    );
+    return data;
+  },
+
+  analyzeRoutine: async (): Promise<AIRoutineAnalysis> => {
+    const { data } = await apiClient.post<AIRoutineAnalysis>('/ai/analyze-routine');
+    return data;
+  },
+
+  optimizeSchedule: async (texto: string): Promise<AIOptimizationResponse> => {
+    const { data } = await apiClient.post<{ optimizacion: AIOptimizationResponse }>(
+      '/ai/optimize-schedule',
+      { texto, ...getClientTimezonePayload() }
+    );
+    return data.optimizacion;
+  },
+
+  getProactiveInsights: async (): Promise<AIProactiveInsightsResponse> => {
+    const { data } = await apiClient.get<AIProactiveInsightsResponse>('/ai/proactive-insights');
+    return data;
+  },
 };
 
-export const taskService = {
-  getTasks: async (status?: string, date?: string): Promise<Task[]> => {
-    let url = '/tasks/';
-    const params = new URLSearchParams();
-    if (status) params.append('status', status);
-    if (date) params.append('date', date);
-    const qs = params.toString();
-    if (qs) url += `?${qs}`;
-    const response = await api.get(url);
-    return Array.isArray(response.data) ? response.data : [];
+// =============================================================================
+// Notificaciones Web Push
+// =============================================================================
+
+export const notificationService = {
+  subscribe: async (payload: NotificationSubscribeInput): Promise<void> => {
+    await apiClient.post('/notifications/subscribe', payload);
   },
 
-  createTask: async (task: Partial<Task>): Promise<Task> => {
-    const response = await api.post('/tasks/', task);
-    return response.data;
-  },
-
-  updateTask: async (id: number, task: Partial<Task>): Promise<Task> => {
-    const response = await api.patch(`/tasks/${id}`, task);
-    return response.data;
-  },
-
-  deleteTask: async (id: number): Promise<void> => {
-    await api.delete(`/tasks/${id}`);
+  unsubscribe: async (endpoint: string): Promise<void> => {
+    await apiClient.delete('/notifications/subscribe', { data: { endpoint } });
   },
 };

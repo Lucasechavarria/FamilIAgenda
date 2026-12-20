@@ -1,486 +1,737 @@
-import React, { useState, useEffect } from 'react';
-import { Calendar as CalendarIcon, Menu, X, PlusCircle, Moon, Sun, LogOut, Settings, Search } from 'lucide-react';
+import React, { useState, useEffect, useMemo, Suspense, lazy } from 'react';
+import {
+  Calendar as CalendarIcon,
+  CheckSquare,
+  BarChart3,
+  Menu,
+  X,
+  PlusCircle,
+  Moon,
+  Sun,
+  LogOut,
+  Settings,
+  Search,
+  Sparkles,
+  User as UserIcon,
+} from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import CalendarView from '../components/CalendarView';
+import toast from 'react-hot-toast';
+import { motion, AnimatePresence } from 'framer-motion';
 import { DailyKanban } from '../components/DailyKanban';
 import { AIInput } from '../components/AIInput';
 import { NotificationManager } from '../components/NotificationManager';
-import { useAuth } from '../context/AuthContext';
-import { api } from '../services/auth';
-import { TasksView } from '../components/TasksView';
 import { ChatWidget } from '../components/ChatWidget';
-import { MetricsDashboard } from '../components/MetricsDashboard';
 import { GlobalSearch } from '../components/GlobalSearch';
 import { AICompanionPanel } from '../components/AICompanionPanel';
-import { AIOptimizationResponse, AISuggestion } from '../types';
-import { calendarService } from '../services/api';
-import toast, { Toaster } from 'react-hot-toast';
+
+const CalendarView = lazy(() => import('../components/CalendarView'));
+const TasksView = lazy(() =>
+  import('../components/TasksView').then((m) => ({ default: m.TasksView }))
+);
+const MetricsDashboard = lazy(() =>
+  import('../components/MetricsDashboard').then((m) => ({ default: m.MetricsDashboard }))
+);
+
+const ViewFallback: React.FC = () => (
+  <div className="flex-1 flex items-center justify-center min-h-[300px]">
+    <div
+      role="status"
+      aria-label="Cargando vista..."
+      className="w-8 h-8 border-2 border-primary-500/30 border-t-primary-500 rounded-full animate-spin"
+    />
+  </div>
+);
+import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
+import { aiService, calendarService, extractApiError, profileService } from '../services/api';
+import {
+  useCreateEvent,
+  useDeleteEvent,
+  useRealtimeSync,
+  useUpdateEvent,
+} from '../hooks/useFamilyData';
 import { UXFeedback } from '../lib/UXInteractions';
-import { motion, AnimatePresence } from 'framer-motion';
+import type { AIOptimizationResponse, AISuggestion, CalendarEvent } from '../types';
+
+type ViewMode = 'calendar' | 'tasks' | 'metrics';
+
+const QUICK_PROMPTS = [
+  { text: 'Ir al súper mañana a las 18:00', accent: 'bg-emerald-500' },
+  { text: 'Dentista el martes a las 10:00', accent: 'bg-red-500' },
+  { text: 'Reunión escolar el viernes a las 09:00', accent: 'bg-indigo-500' },
+];
 
 export const DashboardPage: React.FC = () => {
-    const { user, logout } = useAuth();
-    const navigate = useNavigate();
-    const [refreshCalendar, setRefreshCalendar] = useState(0);
-    const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-    const [viewMode, setViewMode] = useState<'calendar' | 'tasks' | 'metrics'>('calendar');
-    const [isSearchOpen, setIsSearchOpen] = useState(false);
-    const [aiOptimization, setAiOptimization] = useState<AIOptimizationResponse | null>(null);
-    const [isAnalyzing, setIsAnalyzing] = useState(false);
-    const [lastAction, setLastAction] = useState<{
-        type: 'mover' | 'eliminar';
-        eventData: any;
-        suggestionId: number;
-    } | null>(null);
+  const { user, logout } = useAuth();
+  const { colorMode, setColorMode } = useTheme();
+  const navigate = useNavigate();
 
-    // Estado del Modo Oscuro
-    const [darkMode, setDarkMode] = useState(() => {
-        // Verificar preferencia guardada o del sistema
-        if (typeof window !== 'undefined') {
-            return localStorage.getItem('theme') === 'dark' ||
-                (!localStorage.getItem('theme') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const updateEvent = useUpdateEvent();
+  const deleteEvent = useDeleteEvent();
+  const createEvent = useCreateEvent();
+
+  // Sincronización Realtime de eventos y tareas
+  useRealtimeSync(user?.family_id);
+
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<ViewMode>('calendar');
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [chatExternalOpen, setChatExternalOpen] = useState(false);
+  const [aiOptimization, setAiOptimization] = useState<AIOptimizationResponse | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [externalPrompt, setExternalPrompt] = useState<{ text: string; nonce: number } | null>(null);
+  const [isMobileKanbanOpen, setIsMobileKanbanOpen] = useState(false);
+  const [focusedEvent, setFocusedEvent] = useState<{ id: string; date?: string; nonce: number } | null>(null);
+  const [focusedTask, setFocusedTask] = useState<{ id: string; status?: string; nonce: number } | null>(null);
+
+  const handleToggleColorMode = () => {
+    const nextMode = colorMode === 'dark' ? 'light' : 'dark';
+    setColorMode(nextMode);
+    if (user) {
+      void profileService.updateMe({ color_mode: nextMode }).catch(() => {
+        // Silencioso: se mantiene el cambio local en localStorage
+      });
+    }
+  };
+
+  // Fecha estable memoizada para DailyKanban (evita refetch en cada re-render)
+  const today = useMemo(() => new Date(), []);
+
+  // Atajo Ctrl+K / Cmd+K para búsqueda global
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        UXFeedback.playSound('click');
+        setIsSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
+
+  const handleAnalyzeWeek = async () => {
+    setIsAnalyzing(true);
+    try {
+      const result = await aiService.optimizeSchedule(
+        'Analiza mi semana y sugiere hasta 3 mejoras de productividad.'
+      );
+      if (result.sugerencias.length > 0) {
+        setAiOptimization(result);
+        toast.success('Aura encontró sugerencias para tu semana');
+      } else {
+        toast(result.analisis || 'Tu semana ya se ve bien organizada.');
+      }
+    } catch (error) {
+      toast.error(extractApiError(error, 'No se pudo analizar la semana'));
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  // FIX stale closure: pasa el snapshot del evento directamente al botón Deshacer
+  const undoAction = async (type: 'mover' | 'eliminar', snapshot: CalendarEvent) => {
+    try {
+      if (type === 'mover') {
+        await updateEvent.mutateAsync({
+          id: snapshot.id,
+          data: {
+            start_time: snapshot.start_time,
+            end_time: snapshot.end_time,
+          },
+        });
+        toast('Cambio revertido', { icon: '↩️' });
+      } else {
+        await createEvent.mutateAsync({
+          title: snapshot.title,
+          description: snapshot.description ?? null,
+          start_time: snapshot.start_time,
+          end_time: snapshot.end_time,
+          category: snapshot.category,
+          priority: snapshot.priority,
+          visibility: snapshot.visibility,
+          visibility_type: snapshot.visibility_type,
+          is_recurring: snapshot.is_recurring,
+          recurrence_pattern: snapshot.recurrence_pattern ?? null,
+          assigned_to_id: snapshot.assigned_to_id ?? null,
+        });
+        toast('Evento restaurado', { icon: '↩️' });
+      }
+      UXFeedback.playSound('undo');
+    } catch {
+      toast.error('No se pudo deshacer la acción');
+    }
+  };
+
+  const handleApplySuggestion = async (suggestion: AISuggestion) => {
+    try {
+      const original = await calendarService.getEvent(suggestion.event_id);
+
+      if (suggestion.accion === 'mover' && suggestion.nuevo_horario) {
+        const newStart = new Date(suggestion.nuevo_horario);
+        if (Number.isNaN(newStart.getTime())) {
+          toast.error('La sugerencia no incluye un horario válido.');
+          return;
         }
-        return false;
+        // Conserva la duración original al mover el evento
+        const durationMs = Math.max(
+          15 * 60_000,
+          new Date(original.end_time).getTime() - new Date(original.start_time).getTime()
+        );
+        const newEnd = new Date(newStart.getTime() + durationMs);
+
+        await updateEvent.mutateAsync({
+          id: suggestion.event_id,
+          data: {
+            start_time: newStart.toISOString(),
+            end_time: newEnd.toISOString(),
+          },
+        });
+
+        toast.success(
+          (t) => (
+            <div className="flex items-center gap-3">
+              <span>Evento movido</span>
+              <button
+                type="button"
+                onClick={() => {
+                  void undoAction('mover', original);
+                  toast.dismiss(t.id);
+                }}
+                className="px-2 py-0.5 bg-slate-100 text-[10px] font-bold uppercase text-primary-700 rounded"
+              >
+                Deshacer
+              </button>
+            </div>
+          ),
+          { duration: 6000 }
+        );
+      } else if (suggestion.accion === 'eliminar') {
+        await deleteEvent.mutateAsync(suggestion.event_id);
+        toast.success(
+          (t) => (
+            <div className="flex items-center gap-3">
+              <span>Evento eliminado</span>
+              <button
+                type="button"
+                onClick={() => {
+                  void undoAction('eliminar', original);
+                  toast.dismiss(t.id);
+                }}
+                className="px-2 py-0.5 bg-slate-100 text-[10px] font-bold uppercase text-primary-700 rounded"
+              >
+                Deshacer
+              </button>
+            </div>
+          ),
+          { duration: 6000 }
+        );
+      } else if (suggestion.accion === 'combinar') {
+        const patch: { title?: string; start_time?: string; end_time?: string } = {};
+        if (suggestion.nuevo_titulo?.trim()) {
+          patch.title = suggestion.nuevo_titulo.trim();
+        }
+        if (suggestion.nuevo_horario) {
+          const newStart = new Date(suggestion.nuevo_horario);
+          if (!Number.isNaN(newStart.getTime())) {
+            const durationMs = Math.max(
+              15 * 60_000,
+              new Date(original.end_time).getTime() - new Date(original.start_time).getTime()
+            );
+            patch.start_time = newStart.toISOString();
+            patch.end_time = new Date(newStart.getTime() + durationMs).toISOString();
+          }
+        }
+
+        if (Object.keys(patch).length === 0) {
+          toast(suggestion.razon || 'Revisa este evento manualmente para combinarlo.');
+          handleDismissSuggestion(suggestion.event_id);
+          return;
+        }
+
+        await updateEvent.mutateAsync({
+          id: suggestion.event_id,
+          data: patch,
+        });
+
+        toast.success(
+          (t) => (
+            <div className="flex items-center gap-3">
+              <span>Evento actualizado</span>
+              <button
+                type="button"
+                onClick={() => {
+                  void updateEvent.mutateAsync({
+                    id: original.id,
+                    data: {
+                      title: original.title,
+                      start_time: original.start_time,
+                      end_time: original.end_time,
+                    },
+                  });
+                  toast.dismiss(t.id);
+                }}
+                className="px-2 py-0.5 bg-slate-100 text-[10px] font-bold uppercase text-primary-700 rounded"
+              >
+                Deshacer
+              </button>
+            </div>
+          ),
+          { duration: 6000 }
+        );
+      } else {
+        toast('Esta sugerencia requiere revisión manual.');
+        handleDismissSuggestion(suggestion.event_id);
+        return;
+      }
+
+      UXFeedback.playSound('success');
+      UXFeedback.vibrate('success');
+      handleDismissSuggestion(suggestion.event_id);
+    } catch (error) {
+      toast.error(extractApiError(error, 'Error al aplicar la sugerencia'));
+    }
+  };
+
+  const handleDismissSuggestion = (eventId: string) => {
+    setAiOptimization((prev) => {
+      if (!prev) return null;
+      const filtered = prev.sugerencias.filter((s) => s.event_id !== eventId);
+      return filtered.length === 0 ? null : { ...prev, sugerencias: filtered };
     });
+  };
 
-    useEffect(() => {
-        if (darkMode) {
-            document.documentElement.classList.add('dark');
-            localStorage.setItem('theme', 'dark');
-        } else {
-            document.documentElement.classList.remove('dark');
-            localStorage.setItem('theme', 'light');
-        }
-    }, [darkMode]);
+  const handleQuickPrompt = (promptText: string) => {
+    setExternalPrompt({ text: promptText, nonce: Date.now() });
+    setIsSidebarOpen(true);
+  };
 
-    const fetchAIOptimization = async () => {
-        setIsAnalyzing(true);
-        try {
-            const result = await calendarService.optimizeSchedule("Analiza mi semana y sugiere 3 mejoras de productividad.");
-            if (result && result.sugerencias && result.sugerencias.length > 0) {
-                setAiOptimization(result);
-            }
-        } catch (error) {
-            console.error("Error IA proactiva:", error);
-        } finally {
-            setIsAnalyzing(false);
-        }
-    };
+  const xpPercent = (user?.points ?? 0) % 100;
 
-    const handleApplySuggestion = async (suggestion: AISuggestion) => {
-        try {
-            // 1. Capturar el evento original antes de la acción
-            const originalEvent = await calendarService.getEvent(suggestion.event_id);
-            setLastAction({
-                type: suggestion.accion as 'mover' | 'eliminar',
-                eventData: originalEvent,
-                suggestionId: suggestion.event_id
-            });
+  const navItems: Array<{ id: ViewMode; label: string; Icon: React.ElementType }> = [
+    { id: 'calendar', label: 'Calendario', Icon: CalendarIcon },
+    { id: 'tasks', label: 'Tareas', Icon: CheckSquare },
+    { id: 'metrics', label: 'Métricas', Icon: BarChart3 },
+  ];
 
-            // 2. Ejecutar la acción
-            if (suggestion.accion === 'mover' && suggestion.nuevo_horario) {
-                await calendarService.updateEvent(suggestion.event_id, {
-                    start_time: suggestion.nuevo_horario
-                });
-                
-                toast.success((t) => (
-                    <div className="flex items-center gap-3">
-                        <span>Evento movido con éxito</span>
-                        <button 
-                            onClick={() => {
-                                handleUndo();
-                                toast.dismiss(t.id);
-                            }}
-                            className="px-2 py-1 bg-white ring-1 ring-slate-200 text-[10px] font-bold uppercase tracking-wider text-primary-600 rounded-md hover:bg-slate-50 transition-colors"
-                        >
-                            Deshacer
-                        </button>
-                    </div>
-                ), { duration: 6000 });
-            } else if (suggestion.accion === 'eliminar') {
-                await calendarService.deleteEvent(suggestion.event_id);
-                
-                toast.success((t) => (
-                    <div className="flex items-center gap-3">
-                        <span>Evento eliminado</span>
-                        <button 
-                            onClick={() => {
-                                handleUndo();
-                                toast.dismiss(t.id);
-                            }}
-                            className="px-2 py-1 bg-white ring-1 ring-slate-200 text-[10px] font-bold uppercase tracking-wider text-primary-600 rounded-md hover:bg-slate-50 transition-colors"
-                        >
-                            Deshacer
-                        </button>
-                    </div>
-                ), { duration: 6000 });
-            }
-            
-            setRefreshCalendar(prev => prev + 1);
-            UXFeedback.playSound('success');
-            UXFeedback.vibrate('success');
-            handleDismissSuggestion(suggestion.event_id);
-            
-        } catch (error) {
-            toast.error('Error al aplicar cambios');
-            console.error("Error:", error);
-        }
-    };
+  return (
+    <div className="flex h-screen bg-background overflow-hidden font-sans text-slate-800 dark:text-slate-200 transition-colors duration-300">
+      {/* Overlay móvil para sidebar Aura */}
+      {isSidebarOpen && (
+        <div
+          className="fixed inset-0 bg-slate-900/60 z-40 lg:hidden backdrop-blur-sm"
+          onClick={() => setIsSidebarOpen(false)}
+        />
+      )}
 
-    const handleUndo = async () => {
-        if (!lastAction) return;
+      {/* Sidebar Izquierdo (Asistente Aura + Perfil) */}
+      <aside
+        className={`fixed lg:static inset-y-0 left-0 z-50 lg:z-20 w-80 lg:w-96 bg-white/95 dark:bg-slate-900/95 lg:bg-white/80 lg:dark:bg-slate-900/60 backdrop-blur-xl border-r border-slate-200 dark:border-white/10 flex flex-col shadow-2xl lg:shadow-none transform transition-transform duration-300 ${
+          isSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        }`}
+      >
+        {/* Header Sidebar */}
+        <div className="p-5 bg-gradient-to-br from-primary-600 to-secondary-600 text-white relative overflow-hidden">
+          <div className="flex justify-between items-center lg:hidden mb-3">
+            <span className="text-[11px] font-bold uppercase tracking-widest text-white/80">
+              Asistente Aura
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsSidebarOpen(false)}
+              aria-label="Cerrar panel"
+              className="p-1 rounded-full hover:bg-white/20"
+            >
+              <X size={20} />
+            </button>
+          </div>
 
-        try {
-            if (lastAction.type === 'mover') {
-                await calendarService.updateEvent(lastAction.eventData.id, {
-                    start_time: lastAction.eventData.start_time,
-                    end_time: lastAction.eventData.end_time
-                });
-                toast('Cambio revertido', { icon: '↩️' });
-            } else if (lastAction.type === 'eliminar') {
-                // Re-creamos el evento con todos sus campos originales (excluyendo el ID actual para evitar conflictos si el backend lo regenera)
-                // eslint-disable-next-line @typescript-eslint/no-unused-vars
-                const { id, ...eventToRecreate } = lastAction.eventData;
-                await calendarService.createEvent(eventToRecreate);
-                toast('Evento restaurado', { icon: '↩️' });
-            }
+          <div className="flex justify-between items-center">
+            <div className="flex items-center gap-3">
+              <img
+                src="/pwa-512x512.png"
+                alt="FamilIAgenda"
+                className="w-10 h-10 rounded-xl shadow-lg"
+              />
+              <div>
+                <h1 className="text-lg font-display font-bold leading-none">
+                  Famil<span className="text-white/80">IA</span>genda
+                </h1>
+                <span className="text-[10px] uppercase tracking-widest text-white/75 font-semibold">
+                  {user?.family_name || 'Sin familia aún'}
+                </span>
+              </div>
+            </div>
 
-            setRefreshCalendar(prev => prev + 1);
-            UXFeedback.playSound('undo');
-            UXFeedback.vibrate('medium');
-            setLastAction(null);
-        } catch (error) {
-            toast.error('No se pudo deshacer la acción');
-            console.error("Undo error:", error);
-        }
-    };
-
-    const handleDismissSuggestion = (eventId: number) => {
-        if (!aiOptimization) return;
-        const filtered = aiOptimization.sugerencias.filter(s => s.event_id !== eventId);
-        if (filtered.length === 0) {
-            setAiOptimization(null);
-        } else {
-            setAiOptimization({ ...aiOptimization, sugerencias: filtered });
-        }
-    };
-
-    // Carga proactiva
-    useEffect(() => {
-        if (user) {
-            fetchAIOptimization();
-        }
-    }, [user]);
-
-    // Atajo de teclado Ctrl+K / Cmd+K para abrir la búsqueda global
-    useEffect(() => {
-        const handler = (e: KeyboardEvent) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
-                e.preventDefault();
-                UXFeedback.playSound('click');
-                setIsSearchOpen((prev) => !prev);
-            }
-        };
-        window.addEventListener('keydown', handler);
-        return () => window.removeEventListener('keydown', handler);
-    }, []);
-
-    const handleEventCreated = () => {
-        setRefreshCalendar(prev => prev + 1);
-    };
-
-    const handleUpdateLayout = async (layout: 'sidebar' | 'top') => {
-        try {
-            await api.patch('/api/auth/me', { kanban_layout: layout });
-            toast.success('Diseño actualizado');
-            setTimeout(() => window.location.reload(), 500);
-        } catch (error) {
-            toast.error('Error al cambiar diseño');
-        }
-    };
-
-    const handleSearchNavigate = (view: 'calendar' | 'tasks' | 'metrics') => {
-        setViewMode(view);
-    };
-
-    return (
-        <div className="flex h-screen bg-gray-50 dark:bg-slate-900 overflow-hidden font-sans text-slate-800 dark:text-slate-200 selection:bg-primary-200 selection:text-primary-900 transition-colors duration-300">
-            <Toaster position="top-right" />
-
-            {/* Overlay Móvil para el Sidebar con desenfoque */}
-            {isSidebarOpen && (
-                <div
-                    className="fixed inset-0 bg-slate-900/60 z-20 lg:hidden backdrop-blur-sm transition-opacity duration-300"
-                    onClick={() => setIsSidebarOpen(false)}
-                />
-            )}
-
-            {/* Columna Izquierda: Asistente IA (Sidebar) */}
-            <aside className={`
-        fixed lg:static inset-y-0 left-0 z-30 w-80 lg:w-96 bg-white dark:bg-slate-800 border-r border-gray-200 dark:border-slate-700 flex flex-col shadow-2xl lg:shadow-none transform transition-transform duration-300 ease-cubic-bezier(0.4, 0, 0.2, 1)
-        ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}
-      `}>
-                {/* Header del Sidebar con Degradado */}
-                <div className="p-6 bg-gradient-to-br from-primary-600 to-primary-800 dark:from-primary-800 dark:to-primary-950 text-white shadow-lg relative overflow-hidden transition-colors duration-300">
-                    {/* Decoración de fondo */}
-                    <div className="absolute top-0 right-0 -mt-4 -mr-4 w-24 h-24 bg-white/10 rounded-full blur-2xl"></div>
-
-                    <div className="flex justify-between items-center lg:hidden mb-4 relative z-10">
-                        <span className="text-xs font-bold text-primary-100 uppercase tracking-widest">Menú</span>
-                        <button onClick={() => setIsSidebarOpen(false)} className="text-white hover:text-primary-200 transition-colors p-1 rounded-full hover:bg-white/10">
-                            <X size={24} />
-                        </button>
-                    </div>
-
-                    <div className="flex justify-between items-start">
-                        <h1 className="text-2xl font-bold flex items-center gap-3 tracking-tight relative z-10">
-                            <img
-                                src="/pwa-512x512.png"
-                                alt="FamilIAgenda Logo"
-                                className="w-10 h-10 drop-shadow-lg"
-                            />
-                            <div>
-                                <span className="block text-lg leading-none">Famil<span className="text-primary-200">IA</span>genda</span>
-                                <span className="text-[10px] font-medium text-primary-100 uppercase tracking-widest opacity-80">Organización Inteligente</span>
-                            </div>
-                        </h1>
-
-                        {/* Botón Toggle Dark Mode (Visible en Desktop aquí, o en móvil) */}
-                        <button
-                            onClick={() => setDarkMode(!darkMode)}
-                            className="relative z-10 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
-                            title={darkMode ? "Cambiar a Modo Claro" : "Cambiar a Modo Oscuro"}
-                        >
-                            {darkMode ? <Sun size={18} /> : <Moon size={18} />}
-                        </button>
-                    </div>
-                </div>
-
-                {/* Área de Chat / Input IA con el componente dedicado */}
-                <div className="p-5 flex-1 overflow-y-auto bg-slate-50/50 dark:bg-slate-900/50 custom-scrollbar">
-                    <AIInput onEventCreated={handleEventCreated} />
-
-                    {/* Sección de sugerencias estáticas mejorada */}
-                    <div className="mt-8">
-                        <div className="flex items-center justify-between mb-4 px-1">
-                            <h3 className="text-xs font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-wider flex items-center gap-2">
-                                <span className="w-1.5 h-1.5 bg-secondary-500 rounded-full animate-pulse"></span>
-                                Sugerencias Rápidas
-                            </h3>
-                        </div>
-
-                        <div className="space-y-3">
-                            {[
-                                { text: "Ir al súper mañana 6pm", cat: "leisure" },
-                                { text: "Dentista el martes a las 10:00", cat: "health" },
-                                { text: "Reunión escolar viernes 9am", cat: "school" }
-                            ].map((sug, idx) => (
-                                <div
-                                    key={idx}
-                                    className="group relative overflow-hidden bg-white dark:bg-slate-800 p-3.5 rounded-xl cursor-pointer border border-gray-100 dark:border-slate-700 shadow-sm hover:shadow-md transition-all duration-300 hover:-translate-y-0.5 hover:border-primary-200 dark:hover:border-primary-700"
-                                    onClick={() => { }}
-                                >
-                                    <div className={`absolute left-0 top-0 bottom-0 w-1 transition-all duration-300 
-                    ${sug.cat === 'health' ? 'bg-accent-500 group-hover:w-1.5' :
-                                            sug.cat === 'leisure' ? 'bg-secondary-500 group-hover:w-1.5' : 'bg-primary-400 group-hover:w-1.5'}`}
-                                    />
-                                    <div className="flex justify-between items-center pl-2">
-                                        <p className="text-xs font-medium text-gray-600 dark:text-gray-300 group-hover:text-gray-900 dark:group-hover:text-white transition-colors">"{sug.text}"</p>
-                                        <PlusCircle className="w-4 h-4 text-gray-300 dark:text-slate-600 group-hover:text-primary-500 transition-colors opacity-0 group-hover:opacity-100 transform translate-x-2 group-hover:translate-x-0" />
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-                </div>
-
-                {/* Footer del Sidebar */}
-                <div className="p-4 border-t border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 transition-colors duration-300">
-                    <div className="flex items-center gap-3 p-2.5 rounded-xl border border-transparent hover:border-gray-100 dark:hover:border-slate-600 hover:bg-gray-50 dark:hover:bg-slate-700 transition-all duration-200 group">
-                        <div className="w-10 h-10 rounded-full bg-gradient-to-br from-secondary-400 to-secondary-600 flex items-center justify-center text-white font-bold text-sm shadow-md group-hover:shadow-lg transition-shadow">
-                            {user?.family_name?.substring(0, 2).toUpperCase() || 'FA'}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                            <p className="text-sm font-bold text-gray-800 dark:text-gray-200 truncate">{user?.family_name || 'Familia'}</p>
-                            <div className="flex items-center gap-1.5">
-                                <span className="inline-block w-2 h-2 rounded-full bg-secondary-500"></span>
-                                <p className="text-[10px] text-gray-500 dark:text-gray-400 font-medium uppercase tracking-wide">En línea</p>
-                            </div>
-                        </div>
-                        <div className="flex items-center gap-2 border-l border-gray-200 dark:border-slate-600 pl-3 ml-1">
-                            <NotificationManager />
-                            <button
-                                onClick={() => navigate('/settings')}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition-colors"
-                                title="Configuración"
-                            >
-                                <Settings size={18} />
-                            </button>
-                            <div className="relative group/layout">
-                                <button className="p-1.5 rounded-lg text-slate-400 hover:text-primary-500 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition-colors">
-                                    <CalendarIcon size={18} />
-                                </button>
-                                <div className="absolute bottom-full right-0 mb-2 w-48 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl shadow-xl py-2 invisible group-hover/layout:visible opacity-0 group-hover/layout:opacity-100 transition-all z-50">
-                                    <p className="px-4 py-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-widest">Diseño Kanban</p>
-                                    <button 
-                                        onClick={() => handleUpdateLayout('sidebar')}
-                                        className={`w-full text-left px-4 py-2 text-sm hover:bg-primary-50 dark:hover:bg-slate-700 transition-colors ${user?.kanban_layout !== 'top' ? 'text-primary-600 font-bold' : 'text-slate-600 dark:text-slate-300'}`}
-                                    >
-                                        Barra Lateral
-                                    </button>
-                                    <button 
-                                        onClick={() => handleUpdateLayout('top')}
-                                        className={`w-full text-left px-4 py-2 text-sm hover:bg-primary-50 dark:hover:bg-slate-700 transition-colors ${user?.kanban_layout === 'top' ? 'text-primary-600 font-bold' : 'text-slate-600 dark:text-slate-300'}`}
-                                    >
-                                        Sección Superior
-                                    </button>
-                                </div>
-                            </div>
-                            <button
-                                onClick={logout}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
-                                title="Cerrar Sesión"
-                            >
-                                <LogOut size={18} />
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </aside>
-
-            {/* Columna Derecha: Calendario Principal */}
-            <main className="flex-1 flex flex-col min-w-0 bg-gray-50 dark:bg-slate-900 relative transition-colors duration-300">
-                {/* Header Móvil */}
-                <header className="bg-white dark:bg-slate-800 border-b border-gray-200 dark:border-slate-700 px-4 py-3 flex items-center justify-between lg:hidden shadow-sm z-10 sticky top-0 transition-colors duration-300">
-                    <button
-                        onClick={() => setIsSidebarOpen(true)}
-                        className="p-2 -ml-2 rounded-lg text-gray-600 dark:text-gray-300 hover:bg-primary-50 dark:hover:bg-slate-700 hover:text-primary-600 active:scale-95 transition-all"
-                    >
-                        <Menu className="w-6 h-6" />
-                    </button>
-                    <span className="font-bold text-gray-800 dark:text-white text-lg">Calendario</span>
-                    <div className="flex items-center">
-                        <button
-                            onClick={() => setDarkMode(!darkMode)}
-                            className="p-2 rounded-full text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-700 transition-colors"
-                        >
-                            {darkMode ? <Sun size={20} /> : <Moon size={20} />}
-                        </button>
-                    </div>
-                </header>
-
-                {/* Header Desktop (Selector de Vista + Búsqueda) */}
-                <div className="hidden lg:flex items-center justify-between px-8 py-4 bg-white dark:bg-slate-800 border-b border-gray-200 dark:border-slate-700">
-                    <h2 className="text-xl font-bold text-slate-800 dark:text-white">
-                        {viewMode === 'calendar' ? 'Calendario' : viewMode === 'tasks' ? 'Tareas y Rutinas' : 'Métricas y Estadísticas'}
-                    </h2>
-                    <div className="flex items-center gap-3">
-                        {/* Botón de búsqueda */}
-                        <button
-                            id="global-search-btn"
-                            onClick={() => setIsSearchOpen(true)}
-                            className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-slate-700 text-gray-500 dark:text-slate-400 text-sm hover:bg-gray-200 dark:hover:bg-slate-600 hover:text-gray-700 dark:hover:text-slate-200 transition-all border border-gray-200 dark:border-slate-600"
-                            aria-label="Abrir búsqueda global (Ctrl+K)"
-                        >
-                            <Search className="w-4 h-4" />
-                            <span>Buscar…</span>
-                            <kbd className="hidden sm:inline-flex ml-2 gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-white/20 dark:bg-white/5 border border-gray-300 dark:border-slate-600">Ctrl K</kbd>
-                        </button>
-                        {/* Selector de vista */}
-                        <div className="flex items-center bg-gray-100 dark:bg-slate-700 rounded-lg p-1">
-                            <button
-                                onClick={() => {
-                                    UXFeedback.playSound('click');
-                                    UXFeedback.vibrate('light');
-                                    setViewMode('calendar');
-                                }}
-                                className={`px-3 py-1.5 text-sm font-medium rounded-md transition-all ${viewMode === 'calendar' ? 'bg-white dark:bg-slate-600 text-primary-600 dark:text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'}`}
-                            >
-                                Calendario
-                            </button>
-                            <button
-                                onClick={() => {
-                                    UXFeedback.playSound('click');
-                                    UXFeedback.vibrate('light');
-                                    setViewMode('tasks');
-                                }}
-                                className={`px-3 py-1.5 text-sm font-medium rounded-md transition-all ${viewMode === 'tasks' ? 'bg-white dark:bg-slate-600 text-primary-600 dark:text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'}`}
-                            >
-                                Tareas
-                            </button>
-                            <button
-                                onClick={() => {
-                                    UXFeedback.playSound('click');
-                                    UXFeedback.vibrate('light');
-                                    setViewMode('metrics');
-                                }}
-                                className={`px-3 py-1.5 text-sm font-medium rounded-md transition-all ${viewMode === 'metrics' ? 'bg-white dark:bg-slate-600 text-primary-600 dark:text-white shadow-sm' : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'}`}
-                            >
-                                Métricas
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                <div className="flex-1 p-3 md:p-6 lg:p-8 overflow-hidden relative">
-                    <div className="h-full flex flex-col">
-                        {aiOptimization && (
-                            <AICompanionPanel 
-                                data={aiOptimization}
-                                onApply={handleApplySuggestion}
-                                onDismiss={() => setAiOptimization(null)}
-                                onDismissSuggestion={handleDismissSuggestion}
-                            />
-                        )}
-                        <AnimatePresence mode="wait">
-                            <motion.div
-                                key={viewMode}
-                                initial={{ opacity: 0, y: 10 }}
-                                animate={{ opacity: 1, y: 0 }}
-                                exit={{ opacity: 0, y: -10 }}
-                                transition={{ duration: 0.3, ease: 'easeOut' }}
-                                className="flex-1 flex flex-col h-full"
-                            >
-                                {viewMode === 'calendar' ? (
-                                    <div className={`flex-1 flex gap-6 overflow-hidden ${user?.kanban_layout === 'top' ? 'flex-col' : 'lg:flex-row'}`}>
-                                        {user?.kanban_layout === 'top' && (
-                                            <div className="w-full h-auto max-h-[300px] overflow-y-auto mb-4 bg-white dark:bg-slate-800/50 rounded-3xl border border-gray-200 dark:border-slate-700 shadow-sm p-4">
-                                                <h3 className="text-sm font-bold text-slate-400 uppercase tracking-wider mb-3 px-2 flex items-center gap-2">
-                                                    <div className="w-2 h-2 bg-primary-500 rounded-full animate-pulse" />
-                                                    Tareas del Día (Vista Superior)
-                                                </h3>
-                                                <DailyKanban date={new Date()} refreshTrigger={refreshCalendar} />
-                                            </div>
-                                        )}
-                                        <div className="flex-[3] min-w-0 bg-white dark:bg-slate-800/50 rounded-3xl border border-gray-200 dark:border-slate-700 shadow-sm overflow-hidden relative">
-                                            <CalendarView refreshTrigger={refreshCalendar} />
-                                        </div>
-                                        {user?.kanban_layout !== 'top' && (
-                                            <div className="flex-1 min-w-[320px] hidden xl:block">
-                                                <DailyKanban date={new Date()} refreshTrigger={refreshCalendar} />
-                                            </div>
-                                        )}
-                                    </div>
-                                ) : viewMode === 'tasks' ? (
-                                    <TasksView />
-                                ) : (
-                                    <MetricsDashboard aiOptimization={aiOptimization} />
-                                )}
-                            </motion.div>
-                        </AnimatePresence>
-                    </div>
-                </div>
-            </main>
-
-            {/* Widget de Chat Flotante */}
-            <ChatWidget />
-
-            {/* Modal de Búsqueda Global */}
-            <GlobalSearch
-                isOpen={isSearchOpen}
-                onClose={() => setIsSearchOpen(false)}
-                onNavigate={handleSearchNavigate}
-            />
+            <button
+              type="button"
+              onClick={handleToggleColorMode}
+              className="p-2 rounded-xl bg-white/15 hover:bg-white/25 transition-colors"
+              title={colorMode === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+              aria-label="Alternar modo claro/oscuro"
+            >
+              {colorMode === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+          </div>
         </div>
-    );
+
+        {/* Contenido Sidebar: Aura + Sugerencias Rápidas */}
+        <div className="p-4 flex-1 overflow-y-auto space-y-5">
+          <AIInput externalPrompt={externalPrompt} />
+
+          <button
+            type="button"
+            onClick={handleAnalyzeWeek}
+            disabled={isAnalyzing}
+            className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-accent-600/15 to-primary-500/15 hover:from-accent-600/25 hover:to-primary-500/25 border border-primary-500/25 text-primary-700 dark:text-primary-300 text-xs font-bold flex items-center justify-center gap-2 transition-all disabled:opacity-60"
+          >
+            {isAnalyzing ? (
+              <span className="w-3.5 h-3.5 border-2 border-primary-500 border-t-transparent rounded-full animate-spin" />
+            ) : (
+              <Sparkles className="w-4 h-4" />
+            )}
+            Analizar mi semana con Aura
+          </button>
+
+          <div>
+            <h3 className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2.5 px-1">
+              Sugerencias Rápidas
+            </h3>
+            <div className="space-y-2">
+              {QUICK_PROMPTS.map((sug) => (
+                <button
+                  key={sug.text}
+                  type="button"
+                  onClick={() => handleQuickPrompt(sug.text)}
+                  className="w-full text-left group relative overflow-hidden bg-slate-50 dark:bg-white/5 hover:bg-white dark:hover:bg-white/10 p-3 rounded-xl border border-slate-200 dark:border-white/10 hover:border-primary-500/40 transition-all flex items-center justify-between gap-2"
+                >
+                  <span className={`absolute left-0 top-0 bottom-0 w-1 ${sug.accent}`} />
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-200 pl-2">
+                    "{sug.text}"
+                  </span>
+                  <PlusCircle className="w-4 h-4 text-slate-400 group-hover:text-primary-500 shrink-0 transition-colors" />
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Footer Sidebar: Perfil, XP y Acciones */}
+        <div className="p-3.5 border-t border-slate-200 dark:border-white/10 bg-white/90 dark:bg-slate-900/90 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => navigate('/user-settings')}
+            className="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/5 transition-colors text-left"
+          >
+            <div
+              className="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold text-sm shadow shrink-0"
+              style={{ backgroundColor: user?.color || '#06b6d4' }}
+            >
+              {(user?.full_name || 'US').substring(0, 2).toUpperCase()}
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center justify-between gap-1">
+                <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                  {user?.full_name || 'Usuario'}
+                </p>
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-primary-500/15 text-primary-600 dark:text-primary-300 shrink-0">
+                  Nv.{user?.level ?? 1}
+                </span>
+              </div>
+              <div className="w-full h-1.5 bg-slate-200 dark:bg-white/10 rounded-full mt-1 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-primary-500 to-secondary-500 transition-all duration-700"
+                  style={{ width: `${xpPercent}%` }}
+                />
+              </div>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {user?.points ?? 0} XP · Ver perfil y temas
+              </p>
+            </div>
+          </button>
+
+          <div className="flex items-center justify-between pt-1 border-t border-slate-200/60 dark:border-white/5">
+            <div className="flex items-center gap-1">
+              <NotificationManager />
+              <button
+                type="button"
+                onClick={() => navigate('/settings')}
+                className="p-2 rounded-lg text-slate-500 hover:text-primary-500 hover:bg-primary-500/10 transition-colors"
+                title="Configuración de familia"
+                aria-label="Configuración de familia"
+              >
+                <Settings size={17} />
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/user-settings')}
+                className="p-2 rounded-lg text-slate-500 hover:text-primary-500 hover:bg-primary-500/10 transition-colors"
+                title="Perfil y temas"
+                aria-label="Perfil y temas"
+              >
+                <UserIcon size={17} />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="p-2 rounded-lg text-slate-500 hover:text-red-500 hover:bg-red-500/10 transition-colors"
+              title="Cerrar sesión"
+              aria-label="Cerrar sesión"
+            >
+              <LogOut size={17} />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Columna Principal */}
+      <main className="flex-1 flex flex-col min-w-0 relative overflow-hidden">
+        {/* Header móvil */}
+        <header className="lg:hidden bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-white/10 px-3 py-2.5 flex items-center justify-between z-20">
+          <button
+            type="button"
+            onClick={() => setIsSidebarOpen(true)}
+            aria-label="Abrir Aura"
+            className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <span className="font-display font-bold text-slate-900 dark:text-white">
+            {viewMode === 'calendar' ? 'Calendario' : viewMode === 'tasks' ? 'Tareas' : 'Métricas'}
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setIsSearchOpen(true)}
+              aria-label="Buscar"
+              className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10"
+            >
+              <Search className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleColorMode}
+              aria-label="Cambiar tema"
+              className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10"
+            >
+              {colorMode === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            </button>
+          </div>
+        </header>
+
+        {/* Header desktop */}
+        <header className="hidden lg:flex items-center justify-between px-6 py-3.5 bg-white/70 dark:bg-slate-900/50 backdrop-blur-md border-b border-slate-200 dark:border-white/10 z-10">
+          <h2 className="text-xl font-display font-bold text-slate-900 dark:text-white">
+            {viewMode === 'calendar'
+              ? 'Calendario Familiar'
+              : viewMode === 'tasks'
+                ? 'Tareas y Rutinas'
+                : 'Métricas y Estadísticas'}
+          </h2>
+
+          <div className="flex items-center gap-3">
+            <button
+              id="global-search-btn"
+              type="button"
+              onClick={() => setIsSearchOpen(true)}
+              className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-slate-400 text-sm hover:bg-slate-200 dark:hover:bg-white/10 transition-colors border border-slate-200 dark:border-white/10"
+            >
+              <Search className="w-4 h-4" />
+              <span>Buscar...</span>
+              <kbd className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-white/60 dark:bg-white/10 border border-slate-300 dark:border-white/10">
+                Ctrl K
+              </kbd>
+            </button>
+
+            <nav className="flex items-center bg-slate-100 dark:bg-white/5 rounded-xl p-1 border border-slate-200 dark:border-white/10">
+              {navItems.map(({ id, label }) => {
+                const active = viewMode === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      UXFeedback.playSound('click');
+                      setViewMode(id);
+                    }}
+                    className={`relative px-3.5 py-1.5 text-sm font-semibold rounded-lg transition-colors ${
+                      active
+                        ? 'text-primary-700 dark:text-white'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="activeViewPill"
+                        transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                        className="absolute inset-0 bg-white dark:bg-slate-700 rounded-lg shadow-sm"
+                      />
+                    )}
+                    <span className="relative z-10">{label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        </header>
+
+        {/* Banner si aún no tiene familia */}
+        {!user?.family_id && (
+          <div className="mx-3 mt-3 lg:mx-6 lg:mt-4 p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+            <span>
+              Crea una familia o únete con un código de invitación para compartir calendario, tareas y chat.
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => navigate('/create-family')}
+                className="px-3 py-1.5 bg-primary-600 text-white rounded-lg font-bold"
+              >
+                Crear Familia
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/join-family')}
+                className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-white/20 rounded-lg font-bold"
+              >
+                Unirse
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Área de Vistas con scroll correcto */}
+        <div
+          className={`flex-1 p-3 md:p-5 lg:p-6 pb-20 lg:pb-6 ${
+            viewMode === 'metrics' ? 'overflow-y-auto' : 'overflow-hidden flex flex-col'
+          }`}
+        >
+          {aiOptimization && (
+            <AICompanionPanel
+              data={aiOptimization}
+              onApply={handleApplySuggestion}
+              onDismiss={() => setAiOptimization(null)}
+              onDismissSuggestion={handleDismissSuggestion}
+            />
+          )}
+
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={viewMode}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2 }}
+              className={viewMode === 'metrics' ? '' : 'flex-1 flex flex-col min-h-0'}
+            >
+              <Suspense fallback={<ViewFallback />}>
+                {viewMode === 'calendar' ? (
+                  <div
+                    className={`flex-1 flex gap-4 min-h-0 ${
+                      user?.kanban_layout === 'top' ? 'flex-col' : 'flex-col xl:flex-row'
+                    }`}
+                  >
+                    {user?.kanban_layout === 'top' && (
+                      <div className="w-full max-h-[260px] shrink-0 overflow-hidden">
+                        <DailyKanban date={today} />
+                      </div>
+                    )}
+                    {user?.kanban_layout !== 'top' && (
+                      <div className="xl:hidden shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setIsMobileKanbanOpen((prev) => !prev)}
+                          className="w-full flex items-center justify-between px-3.5 py-2 rounded-xl bg-white/80 dark:bg-slate-800/80 border border-slate-200 dark:border-white/10 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-primary-500/40 transition-colors"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <CheckSquare className="w-4 h-4 text-primary-500" />
+                            Lista del Día
+                          </span>
+                          <span className="text-[11px] font-medium text-primary-600 dark:text-primary-400">
+                            {isMobileKanbanOpen ? 'Ocultar' : 'Mostrar'}
+                          </span>
+                        </button>
+                        {isMobileKanbanOpen && (
+                          <div className="mt-2 max-h-[300px] overflow-hidden rounded-2xl">
+                            <DailyKanban date={today} />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <div className="flex-[3] min-w-0 min-h-[380px]">
+                      <CalendarView focusedEvent={focusedEvent} />
+                    </div>
+                    {user?.kanban_layout !== 'top' && (
+                      <div className="flex-1 min-w-[300px] hidden xl:flex flex-col min-h-0">
+                        <DailyKanban date={today} />
+                      </div>
+                    )}
+                  </div>
+                ) : viewMode === 'tasks' ? (
+                  <TasksView focusedTask={focusedTask} />
+                ) : (
+                  <MetricsDashboard aiOptimization={aiOptimization} />
+                )}
+              </Suspense>
+            </motion.div>
+          </AnimatePresence>
+        </div>
+
+        {/* Barra de navegación inferior móvil */}
+        <nav
+          aria-label="Navegación móvil"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200 dark:border-white/10 px-2 py-1.5 flex justify-around items-center"
+        >
+          {navItems.map(({ id, label, Icon }) => {
+            const active = viewMode === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setViewMode(id)}
+                className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[11px] font-semibold transition-colors ${
+                  active ? 'text-primary-600 dark:text-primary-400' : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                {label}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => navigate('/user-settings')}
+            className="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[11px] font-semibold text-slate-500 dark:text-slate-400"
+          >
+            <UserIcon className="w-5 h-5" />
+            Perfil
+          </button>
+        </nav>
+      </main>
+
+      {/* Chat Familiar Realtime */}
+      <ChatWidget
+        externalOpen={chatExternalOpen}
+        onExternalOpenHandled={() => setChatExternalOpen(false)}
+      />
+
+      {/* Búsqueda Global */}
+      <GlobalSearch
+        isOpen={isSearchOpen}
+        onClose={() => setIsSearchOpen(false)}
+        onNavigate={(view) => setViewMode(view)}
+        onOpenChat={() => setChatExternalOpen(true)}
+        onSelectItem={(item) => {
+          if (item.type === 'event') {
+            setViewMode('calendar');
+            setFocusedEvent({ id: item.id, date: item.date ?? undefined, nonce: Date.now() });
+          } else if (item.type === 'task') {
+            setViewMode('tasks');
+            setFocusedTask({ id: item.id, status: item.status ?? undefined, nonce: Date.now() });
+          }
+        }}
+      />
+    </div>
+  );
 };

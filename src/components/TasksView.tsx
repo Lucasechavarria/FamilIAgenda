@@ -1,238 +1,355 @@
-import React, { useState, useEffect } from 'react';
-import { CheckCircle2, Circle, Clock, AlertTriangle, Plus, Trash2, Calendar as CalendarIcon, Sparkles, X } from 'lucide-react';
-import { api } from '../services/auth';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  Plus,
+  Trash2,
+  Repeat,
+  Sparkles,
+  X,
+  Edit3,
+} from 'lucide-react';
+import { motion } from 'framer-motion';
+import toast from 'react-hot-toast';
+import { aiService, extractApiError } from '../services/api';
+import { useCompleteTask, useDeleteTask, useTasks } from '../hooks/useFamilyData';
+import { useAuth } from '../context/AuthContext';
 import { TaskModal } from './TaskModal';
+import { UXFeedback } from '../lib/UXInteractions';
+import { formatLocalDateTime } from '../lib/dateUtils';
+import type { AIRoutineAnalysis, Task } from '../types';
 
-interface Task {
-    id: number;
-    title: string;
-    description?: string;
-    due_date: string;
-    status: 'pending' | 'completed' | 'verified';
-    is_recurring: boolean;
-    notification_config: string;
+interface TasksViewProps {
+  focusedTask?: { id: string; status?: string; nonce: number } | null;
 }
 
-interface RoutineAnalysis {
-    alerts: string[];
-    suggestions: string[];
-    score: number;
-}
+export const TasksView: React.FC<TasksViewProps> = ({ focusedTask }) => {
+  const { refreshUser } = useAuth();
+  const [filter, setFilter] = useState<'pending' | 'in_progress' | 'completed'>('pending');
+  const { data: tasks = [], isLoading } = useTasks({ status: filter });
+  const completeTask = useCompleteTask();
+  const deleteTask = useDeleteTask();
 
-export const TasksView: React.FC = () => {
-    const [tasks, setTasks] = useState<Task[]>([]);
-    const [isLoading, setIsLoading] = useState(true);
-    const [filter, setFilter] = useState<'pending' | 'completed'>('pending');
-    const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysis, setAnalysis] = useState<AIRoutineAnalysis | null>(null);
+  const handledFocusNonceRef = useRef<number | null>(null);
 
-    // Estado para análisis IA
-    const [isAnalyzing, setIsAnalyzing] = useState(false);
-    const [analysis, setAnalysis] = useState<RoutineAnalysis | null>(null);
+  useEffect(() => {
+    if (!focusedTask?.id) return;
+    if (handledFocusNonceRef.current === focusedTask.nonce) return;
 
-    useEffect(() => {
-        loadTasks();
-    }, [filter]);
+    const validStatuses: Array<'pending' | 'in_progress' | 'completed'> = [
+      'pending',
+      'in_progress',
+      'completed',
+    ];
+    if (
+      focusedTask.status &&
+      validStatuses.includes(focusedTask.status as 'pending' | 'in_progress' | 'completed') &&
+      filter !== focusedTask.status
+    ) {
+      setFilter(focusedTask.status as 'pending' | 'in_progress' | 'completed');
+      return;
+    }
 
-    const loadTasks = async () => {
-        setIsLoading(true);
-        try {
-            const response = await api.get(`/api/tasks/?status=${filter}`);
-            setTasks(response.data);
-        } catch (error) {
-            console.error("Error cargando tareas:", error);
-        } finally {
-            setIsLoading(false);
-        }
-    };
+    const found = tasks.find((t) => t.id === focusedTask.id);
+    if (found) {
+      handledFocusNonceRef.current = focusedTask.nonce;
+      setEditingTask(found);
+      setIsModalOpen(true);
+    }
+  }, [focusedTask, tasks, filter]);
 
-    const handleCompleteTask = async (taskId: number) => {
-        try {
-            await api.post(`/api/tasks/${taskId}/complete`);
-            loadTasks();
-        } catch (error) {
-            console.error("Error completando tarea:", error);
-        }
-    };
+  const handleCompleteTask = async (taskId: string) => {
+    try {
+      await completeTask.mutateAsync(taskId);
+      await refreshUser();
+      UXFeedback.playSound('success');
+      UXFeedback.vibrate('success');
+      toast.success('¡Tarea completada! +10 XP', { icon: '✨' });
+    } catch (error) {
+      toast.error(extractApiError(error, 'Error completando tarea'));
+    }
+  };
 
-    const handleDeleteTask = async (taskId: number) => {
-        if (!confirm("¿Estás seguro de eliminar esta tarea?")) return;
-        try {
-            await api.delete(`/api/tasks/${taskId}`);
-            loadTasks();
-        } catch (error) {
-            console.error("Error eliminando tarea:", error);
-        }
-    };
+  const handleDeleteTask = async (taskId: string) => {
+    if (!window.confirm('¿Estás seguro de eliminar esta tarea?')) return;
+    try {
+      await deleteTask.mutateAsync(taskId);
+      toast.success('Tarea eliminada');
+    } catch (error) {
+      toast.error(extractApiError(error, 'Error eliminando tarea'));
+    }
+  };
 
-    const handleAnalyzeRoutine = async () => {
-        setIsAnalyzing(true);
-        setAnalysis(null);
-        try {
-            const response = await api.post('/api/ai/analyze-routine');
-            setAnalysis(response.data);
-        } catch (error) {
-            console.error("Error analizando rutina:", error);
-        } finally {
-            setIsAnalyzing(false);
-        }
-    };
+  const handleAnalyzeRoutine = async () => {
+    setIsAnalyzing(true);
+    setAnalysis(null);
+    try {
+      const data = await aiService.analyzeRoutine();
+      setAnalysis(data);
+    } catch (error) {
+      toast.error(extractApiError(error, 'No se pudo analizar la rutina'));
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
 
-    return (
-        <div className="h-full bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-gray-200 dark:border-slate-700 flex flex-col overflow-hidden transition-colors duration-300 relative">
-            {/* Header */}
-            <div className="p-4 border-b border-gray-100 dark:border-slate-700 flex justify-between items-center bg-gray-50/50 dark:bg-slate-800/50">
-                <h2 className="text-lg font-bold text-slate-800 dark:text-white flex items-center gap-2">
-                    <CheckCircle2 className="w-5 h-5 text-primary-500" />
-                    Tareas y Rutinas
-                </h2>
-                <div className="flex gap-2">
-                    {/* Botón Analizar con IA */}
-                    <button
-                        onClick={handleAnalyzeRoutine}
-                        disabled={isAnalyzing}
-                        className="mr-2 px-3 py-1.5 text-xs font-bold text-white bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 rounded-lg shadow-sm flex items-center gap-1 transition-all disabled:opacity-70"
-                    >
-                        {isAnalyzing ? (
-                            <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                        ) : (
-                            <Sparkles size={12} />
-                        )}
-                        Optimizar Rutina
-                    </button>
+  return (
+    <div className="h-full glass-panel flex flex-col overflow-hidden relative">
+      {/* Header */}
+      <div className="p-4 border-b border-slate-200 dark:border-white/10 flex flex-wrap justify-between items-center gap-3">
+        <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+          <CheckCircle2 className="w-5 h-5 text-primary-500" />
+          Tareas y Rutinas
+        </h2>
 
-                    <button
-                        onClick={() => setFilter('pending')}
-                        className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${filter === 'pending' ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300' : 'text-slate-500 hover:bg-gray-100 dark:hover:bg-slate-700'}`}
-                    >
-                        Pendientes
-                    </button>
-                    <button
-                        onClick={() => setFilter('completed')}
-                        className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${filter === 'completed' ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300' : 'text-slate-500 hover:bg-gray-100 dark:hover:bg-slate-700'}`}
-                    >
-                        Completadas
-                    </button>
-                </div>
-            </div>
-
-            {/* Panel de Análisis IA (si existe) */}
-            {analysis && (
-                <div className="bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-900/20 dark:to-pink-900/20 border-b border-purple-100 dark:border-purple-900/30 p-4 animate-in slide-in-from-top-4">
-                    <div className="flex justify-between items-start mb-3">
-                        <div className="flex items-center gap-2">
-                            <Sparkles className="text-purple-600 dark:text-purple-400 w-5 h-5" />
-                            <h3 className="font-bold text-purple-900 dark:text-purple-100">Análisis de Rutina</h3>
-                            <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${analysis.score > 80 ? 'bg-green-100 text-green-700' : analysis.score > 50 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}`}>
-                                Salud: {analysis.score}/100
-                            </span>
-                        </div>
-                        <button onClick={() => setAnalysis(null)} className="text-purple-400 hover:text-purple-600">
-                            <X size={16} />
-                        </button>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-                        {analysis.alerts.length > 0 && (
-                            <div className="bg-white/50 dark:bg-black/20 p-3 rounded-xl">
-                                <h4 className="font-bold text-red-600 dark:text-red-400 mb-2 flex items-center gap-1">
-                                    <AlertTriangle size={14} /> Alertas
-                                </h4>
-                                <ul className="list-disc list-inside space-y-1 text-slate-700 dark:text-slate-300">
-                                    {analysis.alerts.map((alert, idx) => (
-                                        <li key={idx}>{alert}</li>
-                                    ))}
-                                </ul>
-                            </div>
-                        )}
-                        {analysis.suggestions.length > 0 && (
-                            <div className="bg-white/50 dark:bg-black/20 p-3 rounded-xl">
-                                <h4 className="font-bold text-purple-600 dark:text-purple-400 mb-2 flex items-center gap-1">
-                                    <Sparkles size={14} /> Sugerencias
-                                </h4>
-                                <ul className="list-disc list-inside space-y-1 text-slate-700 dark:text-slate-300">
-                                    {analysis.suggestions.map((sug, idx) => (
-                                        <li key={idx}>{sug}</li>
-                                    ))}
-                                </ul>
-                            </div>
-                        )}
-                    </div>
-                </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleAnalyzeRoutine}
+            disabled={isAnalyzing}
+            className="px-3 py-1.5 text-xs font-bold text-white bg-gradient-to-r from-accent-600 to-secondary-600 hover:from-accent-500 hover:to-secondary-500 rounded-xl shadow-sm inline-flex items-center gap-1.5 disabled:opacity-60 transition-all"
+          >
+            {isAnalyzing ? (
+              <span className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
+            ) : (
+              <Sparkles size={13} />
             )}
+            Optimizar Rutina
+          </button>
 
-            {/* Lista de Tareas */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 custom-scrollbar">
-                {isLoading ? (
-                    <div className="flex justify-center py-8">
-                        <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-primary-500"></div>
-                    </div>
-                ) : tasks.length === 0 ? (
-                    <div className="text-center py-12 text-slate-400 dark:text-slate-500">
-                        <CheckCircle2 className="w-12 h-12 mx-auto mb-3 opacity-20" />
-                        <p>No hay tareas {filter === 'pending' ? 'pendientes' : 'completadas'}</p>
-                    </div>
-                ) : (
-                    tasks.map(task => (
-                        <div key={task.id} className="group flex items-start gap-3 p-3 rounded-xl bg-white dark:bg-slate-800 border border-gray-100 dark:border-slate-700 hover:border-primary-200 dark:hover:border-primary-700 hover:shadow-md transition-all duration-200">
-                            <button
-                                onClick={() => handleCompleteTask(task.id)}
-                                disabled={task.status === 'completed'}
-                                className={`mt-1 flex-shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${task.status === 'completed' ? 'bg-green-500 border-green-500 text-white' : 'border-slate-300 dark:border-slate-500 hover:border-primary-500 text-transparent hover:text-primary-500'}`}
-                            >
-                                <CheckCircle2 size={14} strokeWidth={3} />
-                            </button>
-
-                            <div className="flex-1 min-w-0">
-                                <h3 className={`font-medium text-slate-800 dark:text-slate-200 ${task.status === 'completed' ? 'line-through text-slate-400' : ''}`}>
-                                    {task.title}
-                                </h3>
-                                {task.description && (
-                                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
-                                        {task.description}
-                                    </p>
-                                )}
-                                <div className="flex items-center gap-3 mt-2 text-xs text-slate-400">
-                                    <span className={`flex items-center gap-1 ${new Date(task.due_date) < new Date() && task.status !== 'completed' ? 'text-red-500 font-medium' : ''}`}>
-                                        <Clock size={12} />
-                                        {new Date(task.due_date).toLocaleString('es-ES', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}
-                                    </span>
-                                    {task.is_recurring && (
-                                        <span className="flex items-center gap-1 text-primary-500 bg-primary-50 dark:bg-primary-900/20 px-1.5 py-0.5 rounded">
-                                            <CalendarIcon size={12} />
-                                            Recurrente
-                                        </span>
-                                    )}
-                                </div>
-                            </div>
-
-                            <button
-                                onClick={() => handleDeleteTask(task.id)}
-                                className="opacity-0 group-hover:opacity-100 p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-all"
-                            >
-                                <Trash2 size={16} />
-                            </button>
-                        </div>
-                    ))
-                )}
-            </div>
-
-            {/* Botón Flotante para Crear (Solo en vista pendientes) */}
-            {filter === 'pending' && (
-                <div className="absolute bottom-6 right-6">
-                    <button
-                        className="w-12 h-12 bg-primary-600 hover:bg-primary-700 text-white rounded-full shadow-lg flex items-center justify-center transition-transform hover:scale-110 active:scale-95"
-                        onClick={() => setIsModalOpen(true)}
-                    >
-                        <Plus size={24} />
-                    </button>
-                </div>
-            )}
-
-            <TaskModal
-                isOpen={isModalOpen}
-                onClose={() => setIsModalOpen(false)}
-                onTaskCreated={loadTasks}
-            />
+          <div className="flex items-center bg-slate-100 dark:bg-white/5 p-1 rounded-xl">
+            {(
+              [
+                { id: 'pending', label: 'Pendientes' },
+                { id: 'in_progress', label: 'En Proceso' },
+                { id: 'completed', label: 'Completadas' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                  filter === tab.id
+                    ? 'bg-white dark:bg-slate-700 text-primary-600 dark:text-white shadow-sm'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
-    );
+      </div>
+
+      {/* Panel Análisis IA */}
+      {analysis && (
+        <div className="bg-gradient-to-br from-accent-500/10 to-secondary-500/10 border-b border-accent-500/20 p-4 space-y-3">
+          <div className="flex justify-between items-start gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Sparkles className="text-accent-500 w-5 h-5" />
+              <h3 className="font-bold text-slate-900 dark:text-white">Análisis de Rutina</h3>
+              <span
+                className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
+                  analysis.score > 80
+                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                    : analysis.score > 50
+                      ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                      : 'bg-red-500/20 text-red-700 dark:text-red-300'
+                }`}
+              >
+                Salud: {Math.round(analysis.score)}/100
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAnalysis(null)}
+              aria-label="Cerrar análisis"
+              className="text-slate-400 hover:text-slate-700 dark:hover:text-white"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+            {analysis.alerts.length > 0 && (
+              <div className="bg-white/70 dark:bg-slate-900/40 p-3 rounded-xl">
+                <h4 className="font-bold text-red-600 dark:text-red-400 mb-1.5 flex items-center gap-1.5 text-xs uppercase tracking-wider">
+                  <AlertTriangle size={14} /> Alertas
+                </h4>
+                <ul className="list-disc list-inside space-y-1 text-slate-700 dark:text-slate-300 text-xs">
+                  {analysis.alerts.map((alert, idx) => (
+                    <li key={idx}>{alert}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {analysis.suggestions.length > 0 && (
+              <div className="bg-white/70 dark:bg-slate-900/40 p-3 rounded-xl">
+                <h4 className="font-bold text-accent-600 dark:text-accent-300 mb-1.5 flex items-center gap-1.5 text-xs uppercase tracking-wider">
+                  <Sparkles size={14} /> Sugerencias
+                </h4>
+                <ul className="list-disc list-inside space-y-1 text-slate-700 dark:text-slate-300 text-xs">
+                  {analysis.suggestions.map((sug, idx) => (
+                    <li key={idx}>{sug}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Lista de Tareas */}
+      <div className="flex-1 overflow-y-auto p-4 space-y-2.5 pb-20">
+        {isLoading ? (
+          <div className="flex justify-center py-12">
+            <div className="animate-spin rounded-full h-8 w-8 border-2 border-primary-500 border-t-transparent" />
+          </div>
+        ) : tasks.length === 0 ? (
+          <div className="text-center py-14 text-slate-400 dark:text-slate-500">
+            <CheckCircle2 className="w-12 h-12 mx-auto mb-3 opacity-25" />
+            <p className="text-sm font-medium">
+              No hay tareas{' '}
+              {filter === 'pending'
+                ? 'pendientes'
+                : filter === 'in_progress'
+                  ? 'en proceso'
+                  : 'completadas'}
+            </p>
+          </div>
+        ) : (
+          tasks.map((task, idx) => {
+            const isOverdue =
+              task.due_date &&
+              new Date(task.due_date).getTime() < Date.now() &&
+              task.status !== 'completed';
+            return (
+              <motion.div
+                key={task.id}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: Math.min(idx * 0.03, 0.25) }}
+                className="group flex items-start gap-3 p-3.5 rounded-2xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-white/10 hover:border-primary-500/40 hover:shadow-md transition-all"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleCompleteTask(task.id)}
+                  disabled={task.status === 'completed'}
+                  aria-label={`Marcar "${task.title}" como completada`}
+                  className={`mt-0.5 flex-shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${
+                    task.status === 'completed'
+                      ? 'bg-emerald-500 border-emerald-500 text-white'
+                      : 'border-slate-300 dark:border-slate-500 hover:border-primary-500 text-transparent hover:text-primary-500'
+                  }`}
+                >
+                  <CheckCircle2 size={13} strokeWidth={3} />
+                </button>
+
+                <div className="flex-1 min-w-0">
+                  <h3
+                    className={`font-semibold text-sm text-slate-900 dark:text-slate-100 ${
+                      task.status === 'completed' ? 'line-through text-slate-400' : ''
+                    }`}
+                  >
+                    {task.title}
+                  </h3>
+                  {task.description && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
+                      {task.description}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2.5 mt-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className={`flex items-center gap-1 ${isOverdue ? 'text-red-500 font-semibold' : ''}`}>
+                      <Clock size={12} />
+                      {task.due_date
+                        ? formatLocalDateTime(
+                            task.due_date,
+                            {
+                              weekday: 'short',
+                              day: 'numeric',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            },
+                            'Sin fecha'
+                          )
+                        : 'Sin fecha'}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/5 uppercase text-[10px] font-bold">
+                      {task.priority}
+                    </span>
+                    {task.is_recurring && (
+                      <span className="flex items-center gap-1 text-primary-600 dark:text-primary-300 bg-primary-500/10 px-1.5 py-0.5 rounded text-[10px] font-bold">
+                        <Repeat size={11} />
+                        Recurrente
+                      </span>
+                    )}
+                    {task.assigned_to && (
+                      <span className="inline-flex items-center gap-1 text-[11px]">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full"
+                          style={{ backgroundColor: task.assigned_to.color || '#06b6d4' }}
+                        />
+                        {task.assigned_to.full_name}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingTask(task);
+                      setIsModalOpen(true);
+                    }}
+                    aria-label="Editar tarea"
+                    className="p-1.5 text-slate-400 hover:text-primary-500 hover:bg-primary-500/10 rounded-lg"
+                  >
+                    <Edit3 size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteTask(task.id)}
+                    aria-label="Eliminar tarea"
+                    className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-500/10 rounded-lg"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              </motion.div>
+            );
+          })
+        )}
+      </div>
+
+      {/* FAB nueva tarea */}
+      <button
+        type="button"
+        onClick={() => {
+          setEditingTask(null);
+          setIsModalOpen(true);
+        }}
+        aria-label="Crear nueva tarea"
+        className="fixed bottom-36 lg:bottom-24 right-4 lg:right-6 z-30 w-12 h-12 sm:w-14 sm:h-14 bg-gradient-to-r from-primary-600 to-secondary-600 text-white rounded-full shadow-lg flex items-center justify-center hover:scale-110 active:scale-95 transition-transform"
+      >
+        <Plus size={22} />
+      </button>
+
+      <TaskModal
+        isOpen={isModalOpen}
+        onClose={() => {
+          setIsModalOpen(false);
+          setEditingTask(null);
+        }}
+        initialTask={editingTask}
+      />
+    </div>
+  );
 };

@@ -1,177 +1,83 @@
-# Guía de Deployment - Smart Family Calendar
+# Guía de Despliegue — FamilIAgenda v2
 
-## 🚀 Deployment Rápido
+FamilIAgenda se despliega únicamente con **Supabase** y **Vercel** (sin servidores adicionales).
 
-### Opción 1: Render.com (Recomendado - Gratis)
+## 1. Configurar Supabase
 
-#### Backend
+1. Crea un proyecto en [Supabase](https://supabase.com).
+2. Ve a **SQL Editor** y ejecuta completo el contenido de [`supabase/schema.sql`](../supabase/schema.sql).
+   - El script es idempotente y configura tablas, índices, triggers (`handle_new_user`, `handle_user_email_updated`, protección de columnas sensibles), RPC `award_xp`, políticas RLS y publicación Realtime.
+3. En **Authentication → URL Configuration**:
+   - Configura **Site URL** con tu dominio de producción (p. ej. `https://tu-proyecto.vercel.app`).
+   - Agrega en **Redirect URLs**:
+     - `http://localhost:5173/reset-password`
+     - `https://tu-proyecto.vercel.app/reset-password`
+     - (Opcional) patrón de previews de Vercel si pruebas recuperación de contraseña en ramas.
+4. Copia tus claves desde **Settings → API**:
+   - `Project URL`
+   - `anon public` key
+   - `service_role` secret key
 
-1. **Crear cuenta en [Render.com](https://render.com)**
+## 2. Configurar Variables de Entorno en Vercel
 
-2. **Crear nuevo Web Service**:
-   - Connect tu repositorio de GitHub
-   - Build Command: `pip install -r requirements.txt`
-   - Start Command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+Importa el repositorio en Vercel (detecta automáticamente Vite + `api/index.ts`). En **Project Settings → Environment Variables**, agrega:
 
-3. **Configurar Variables de Entorno**:
-   ```
-   DATABASE_URL=postgresql://postgres.PROJECT:PASSWORD@aws-0-us-east-1.pooler.supabase.com:6543/postgres?pgbouncer=true
-   SUPABASE_URL=https://your-project.supabase.co
-   SUPABASE_KEY=your-anon-key
-   SECRET_KEY=your-secure-secret-key
-   ALGORITHM=HS256
-   ACCESS_TOKEN_EXPIRE_MINUTES=1440
-   GEMINI_API_KEY=[tu-api-key]
-   ```
+### Obligatorias
+| Variable | Ámbito | Descripción |
+| --- | --- | --- |
+| `VITE_SUPABASE_URL` | Frontend | URL pública del proyecto Supabase |
+| `VITE_SUPABASE_ANON_KEY` | Frontend | Clave `anon public` de Supabase |
+| `SUPABASE_URL` | Servidor | URL del proyecto Supabase |
+| `SUPABASE_SERVICE_ROLE_KEY` | Servidor (**secreta**) | Clave `service_role` — **nunca** usar prefijo `VITE_` |
 
-4. **Deploy**: Render automáticamente hace deploy
+### Asistente IA (*Aura*) — al menos una
+| Variable | Descripción |
+| --- | --- |
+| `GROQ_API_KEY` | Proveedor primario (`llama-3.3-70b-versatile`) |
+| `GEMINI_API_KEY` (o `GOOGLE_GENERATIVE_AI_API_KEY`) | Proveedor alternativo (`gemini-2.0-flash`) |
 
-#### Frontend
+### Opcionales: Web Push y Cron de Recordatorios
+| Variable | Descripción |
+| --- | --- |
+| `VITE_VAPID_PUBLIC_KEY` | Clave pública VAPID expuesta al navegador |
+| `VAPID_PUBLIC_KEY` | Clave pública VAPID en servidor |
+| `VAPID_PRIVATE_KEY` | Clave privada VAPID (**secreta**) |
+| `VAPID_SUBJECT` | Contacto VAPID (ej. `mailto:admin@familiagenda.app`) |
+| `CRON_SECRET` | Secreto aleatorio para autenticar `/api/cron/reminders` |
+| `ALLOWED_ORIGINS` | Dominios adicionales permitidos por CORS (separados por coma) |
 
-1. **Build local**:
+> **Nota sobre `vercel.json` y Cron:** la configuración actual usa `"schedule": "0 9 * * *"` para ser compatible con el plan **Vercel Hobby**. En **Vercel Pro** (o con un cron externo autenticado con `Authorization: Bearer <CRON_SECRET>`), puedes programar `/api/cron/reminders?windowMinutes=15` cada 15 minutos (`*/15 * * * *`) para recordatorios exactos antes de cada evento/tarea.
+
+## 3. Verificación Post-Despliegue
+
+1. Abre `https://tu-proyecto.vercel.app/api/health` y confirma:
+   - `status: "ok"`
+   - `runtime: "hono-typescript"`
+   - `supabaseConfigured: true`
+   - `aiConfigured: true` (si configuraste Groq o Gemini)
+2. Registra una cuenta de prueba, crea una familia y verifica:
+   - Carga correcta de estilos Tailwind y tema elegido.
+   - Creación de evento/tarea y actualización en vivo vía Realtime.
+   - Flujo de búsqueda global (`Ctrl+K`) y cierre con backdrop/Escape.
+   - Solicitud de recuperación de contraseña en `/login`.
+3. Comprueba en DevTools → **Network** que las respuestas incluyen los headers de seguridad (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`).
+4. (Opcional) Si configuraste `CRON_SECRET`, prueba:
    ```bash
-   npm run build
+   curl -H "Authorization: Bearer $CRON_SECRET" https://tu-proyecto.vercel.app/api/cron/reminders
    ```
 
-2. **Deploy a Vercel**:
-   ```bash
-   npm install -g vercel
-   vercel --prod
-   ```
-
-3. **Configurar variables de entorno en Vercel**:
-   - `VITE_API_URL`: URL de tu backend en Render
-
----
-
-## 📋 Checklist Pre-Deployment
-
-### Backend
-- [x] Connection Pooler configurado
-- [ ] Variables de entorno en .env.example documentadas
-- [ ] SECRET_KEY generada (no usar la de desarrollo)
-- [ ] Backend inicia sin errores localmente
-- [ ] Todas las rutas API responden
-
-### Frontend
-- [ ] `npm run build` completa sin errores
-- [ ] VITE_API_URL apunta al backend correcto
-- [ ] Login/Register funciona end-to-end
-
-### Base de Datos
-- [ ] Tablas creadas en Supabase
-- [ ] RLS policies configuradas (si aplica)
-- [ ] Connection Pooler habilitado
-
----
-
-## 🔧 Configuración de Producción
-
-### 1. Generar SECRET_KEY Segura
+## 4. Desarrollo Local
 
 ```bash
-python -c "import secrets; print(secrets.token_urlsafe(32))"
+npm install
+cp .env.example .env   # Completa tus variables
+npm run dev:all        # Vite (:5173) + API Hono (:3001) en paralelo
 ```
 
-### 2. Configurar CORS en Backend
+Antes de subir cambios:
 
-En `app/main.py`, actualizar orígenes permitidos:
-
-```python
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "https://tu-frontend.vercel.app",
-        "https://tu-dominio.com"
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-```
-
-### 3. Configurar Frontend para Producción
-
-Crear `.env.production`:
-```
-VITE_API_URL=https://tu-backend.onrender.com
-```
-
----
-
-## 🔍 Verificación Post-Deployment
-
-### Backend
 ```bash
-curl https://tu-backend.onrender.com/
-# Debe retornar: {"message": "FamilIAgenda API - Funcionando correctamente"}
+npm run typecheck
+npm test
+npm run build
 ```
-
-### Frontend
-1. Abrir https://tu-frontend.vercel.app
-2. Intentar registro de usuario
-3. Verificar login
-4. Crear un evento de prueba
-
----
-
-## 🐛 Troubleshooting
-
-### Error: "Connection refused" en producción
-- Verificar que DATABASE_URL use el Connection Pooler (puerto 6543)
-- Confirmar que `pgbouncer=true` esté en la URL
-
-### Error: "CORS policy"
-- Agregar dominio del frontend a `allow_origins` en `main.py`
-
-### Error: "Invalid token"
-- Verificar que SECRET_KEY sea la misma en todas las instancias del backend
-- Regenerar token en el frontend
-
----
-
-## 📊 Monitoreo
-
-### Logs en Render
-```bash
-# Ver logs en tiempo real
-render logs -f
-```
-
-### Logs en Vercel
-- Dashboard → Project → Deployments → View Function Logs
-
----
-
-## 🔐 Seguridad
-
-### Checklist de Seguridad
-- [ ] SECRET_KEY única y segura (32+ caracteres)
-- [ ] No exponer SUPABASE_KEY en el frontend (usar anon key)
-- [ ] CORS configurado solo para dominios confiables
-- [ ] HTTPS habilitado (automático en Render/Vercel)
-- [ ] Variables sensibles en variables de entorno, NO en código
-
----
-
-## 💰 Costos Estimados
-
-### Tier Gratuito
-- **Render**: 750 horas/mes gratis
-- **Vercel**: 100GB bandwidth/mes gratis
-- **Supabase**: 500MB DB, 2GB bandwidth gratis
-
-### Escalamiento
-- **Render Pro**: $7/mes (mejor performance)
-- **Vercel Pro**: $20/mes (más bandwidth)
-- **Supabase Pro**: $25/mes (8GB DB)
-
----
-
-## 🎯 Próximos Pasos
-
-1. Hacer deploy del backend a Render
-2. Hacer deploy del frontend a Vercel
-3. Probar flujo completo de usuario
-4. Configurar dominio personalizado (opcional)
-5. Configurar CI/CD para auto-deploy (opcional)

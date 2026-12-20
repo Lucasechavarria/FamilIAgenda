@@ -1,55 +1,87 @@
-import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { DailyKanban } from '../components/DailyKanban';
 import { taskService } from '../services/api';
+import type { Task } from '../types';
 
-// Mock del servicio de tareas
 vi.mock('../services/api', () => ({
   taskService: {
     getTasks: vi.fn(),
-    updateTask: vi.fn()
-  }
+    updateTask: vi.fn(),
+    createTask: vi.fn(),
+    deleteTask: vi.fn(),
+  },
+  familyService: {
+    getMembers: vi.fn().mockResolvedValue([]),
+  },
 }));
 
-describe('DailyKanban', () => {
-  const mockTasks = [
-    { id: 1, title: 'Tarea 1', status: 'pending', priority: 'medium' },
-    { id: 2, title: 'Tarea 2', status: 'completed', priority: 'high' }
+vi.mock('../context/AuthContext', () => ({
+  useAuth: () => ({
+    user: { id: 'u-1', full_name: 'Ana', family_id: 'fam-1' },
+    refreshUser: vi.fn().mockResolvedValue(null),
+  }),
+}));
+
+const renderKanban = () => {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <DailyKanban date={new Date('2026-12-19T12:00:00Z')} />
+    </QueryClientProvider>
+  );
+};
+
+describe('DailyKanban (@dnd-kit)', () => {
+  const mockTasks: Task[] = [
+    {
+      id: 't-1',
+      title: 'Comprar leche',
+      status: 'pending',
+      priority: 'normal',
+      category: 'tasks',
+      due_date: '2026-12-19T15:00:00Z',
+      family_id: 'fam-1',
+      created_by_id: 'u-1',
+      is_recurring: false,
+    },
+    {
+      id: 't-2',
+      title: 'Sacar basura',
+      status: 'completed',
+      priority: 'high',
+      category: 'tasks',
+      due_date: '2026-12-19T20:00:00Z',
+      family_id: 'fam-1',
+      created_by_id: 'u-1',
+      is_recurring: false,
+    },
   ];
 
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('debe renderizar las columnas correctamente', async () => {
+  it('renderiza columnas y tareas correctamente', async () => {
     vi.mocked(taskService.getTasks).mockResolvedValue(mockTasks);
+    renderKanban();
 
-    render(<DailyKanban date={new Date()} />);
-
-    // Esperar a que los títulos de las columnas aparezcan
-    // Usamos queryByText con waitFor para mayor control
     await waitFor(() => {
-      expect(screen.queryByText('Pendiente')).toBeDefined();
-      expect(screen.queryByText('En Proceso')).toBeDefined();
-      expect(screen.queryByText('Hecho')).toBeDefined();
-    }, { timeout: 5000 });
-    
-    // Verificar que las tareas están en el documento
-    await waitFor(() => {
-        expect(screen.queryByText('Tarea 1')).toBeDefined();
-        expect(screen.queryByText('Tarea 2')).toBeDefined();
-    }, { timeout: 5000 });
+      expect(screen.getByText('Pendiente')).toBeInTheDocument();
+      expect(screen.getByText('En Proceso')).toBeInTheDocument();
+      expect(screen.getByText('Hecho')).toBeInTheDocument();
+      expect(screen.getByText('Comprar leche')).toBeInTheDocument();
+      expect(screen.getByText('Sacar basura')).toBeInTheDocument();
+    });
   });
 
-  it('debe mostrar "Lista limpia" si no hay tareas en una columna', async () => {
+  it('muestra "Lista limpia" en columnas vacías', async () => {
     vi.mocked(taskService.getTasks).mockResolvedValue([]);
-
-    render(<DailyKanban date={new Date()} />);
+    renderKanban();
 
     await waitFor(() => {
-      const emptyMessages = screen.queryAllByText('Lista limpia');
-      expect(emptyMessages.length).toBeGreaterThan(0);
-    }, { timeout: 5000 });
+      expect(screen.getAllByText('Lista limpia')).toHaveLength(3);
+    });
   });
 });
