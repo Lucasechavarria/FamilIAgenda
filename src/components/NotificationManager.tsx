@@ -1,23 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { Bell, BellOff, Loader2, Check } from 'lucide-react';
-import { calendarService } from '../services/api';
+import { Bell, BellOff, Loader2 } from 'lucide-react';
+import toast from 'react-hot-toast';
+import { notificationService } from '../services/api';
 
-// VAPID Public Key (Generado por Firebase o web-push)
-// Este es un placeholder, en producción se usaría una variable de entorno.
-const VAPID_PUBLIC_KEY = 'BMq7iL9R3YVfXk9... (Aquí va la clave Real)';
+const VAPID_PUBLIC_KEY = (import.meta.env.VITE_VAPID_PUBLIC_KEY as string | undefined)?.trim();
 
-/**
- * Convierte una clave VAPID Base64 a Uint8Array (requerido por el navegador)
- */
-function urlBase64ToUint8Array(base64String: string) {
-  const padding = '='.repeat((4 - base64String.length % 4) % 4);
-  const base64 = (base64String + padding)
-    .replace(/-/g, '+')
-    .replace(/_/g, '/');
-
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
   const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
   for (let i = 0; i < rawData.length; ++i) {
     outputArray[i] = rawData.charCodeAt(i);
   }
@@ -26,53 +19,71 @@ function urlBase64ToUint8Array(base64String: string) {
 
 export const NotificationManager: React.FC = () => {
   const [permissionState, setPermissionState] = useState<NotificationPermission>('default');
+  const [isSubscribed, setIsSubscribed] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [registered, setRegistered] = useState(false);
 
   useEffect(() => {
-    if ('Notification' in window) {
+    if (typeof window !== 'undefined' && 'Notification' in window) {
       setPermissionState(Notification.permission);
-      
-      // Verificar si ya tenemos un token registrado
-      const hasToken = localStorage.getItem('push_token_registered');
-      if (hasToken && Notification.permission === 'granted') {
-          setRegistered(true);
-      }
+    }
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window) {
+      void navigator.serviceWorker.ready
+        .then((reg) => reg.pushManager.getSubscription())
+        .then((sub) => setIsSubscribed(Boolean(sub)))
+        .catch(() => {
+          // Silencioso si el SW aún no está disponible
+        });
     }
   }, []);
 
-  const handleRequestPermission = async () => {
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
-      alert("Tu navegador no soporta notificaciones push reales.");
+  const handleToggleNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      toast('Tu navegador no soporta notificaciones.');
       return;
     }
 
     setLoading(true);
     try {
-      // 1. Solicitar permiso
+      // Si ya existe una suscripción Push activa, permitir desuscribirse
+      if (isSubscribed && 'serviceWorker' in navigator && 'PushManager' in window) {
+        const registration = await navigator.serviceWorker.ready;
+        const existingSub = await registration.pushManager.getSubscription();
+        if (existingSub) {
+          const endpoint = existingSub.endpoint;
+          await existingSub.unsubscribe();
+          await notificationService.unsubscribe(endpoint).catch(() => {});
+          setIsSubscribed(false);
+          toast.success('Notificaciones Push desactivadas');
+          return;
+        }
+        setIsSubscribed(false);
+      }
+
       const permission = await Notification.requestPermission();
       setPermissionState(permission);
+      if (permission !== 'granted') return;
 
-      if (permission === 'granted') {
-        // 2. Obtener o registrar el Service Worker
+      // Fallback limpio: solo intenta PushManager si existe una VAPID key real configurada
+      if (VAPID_PUBLIC_KEY && 'serviceWorker' in navigator && 'PushManager' in window) {
         const registration = await navigator.serviceWorker.ready;
-        
-        // 3. Suscribirse al Push Manager
         const subscription = await registration.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+          applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
         });
-
-        // 4. Enviar suscripción al backend (usamos el endpoint como token único)
-        const subscriptionJson = JSON.stringify(subscription);
-        await calendarService.registerNotificationToken(subscriptionJson, "browser_web_push");
-        
-        localStorage.setItem('push_token_registered', 'true');
-        setRegistered(true);
+        await notificationService.subscribe({
+          endpoint: subscription.endpoint,
+          subscription: subscription.toJSON() as Record<string, unknown>,
+          device_type: 'web',
+          device_info: navigator.userAgent.slice(0, 200),
+        });
+        setIsSubscribed(true);
+        toast.success('Notificaciones Push activadas');
+      } else {
+        toast.success('Alertas del navegador activadas');
       }
     } catch (error) {
-      console.error("Error activando notificaciones reales:", error);
-      alert("No se pudo activar las notificaciones. Verifica tu conexión o configuración.");
+      console.error('Error gestionando notificaciones:', error);
+      toast.error('No se pudieron actualizar las notificaciones Push.');
     } finally {
       setLoading(false);
     }
@@ -80,55 +91,40 @@ export const NotificationManager: React.FC = () => {
 
   if (permissionState === 'denied') {
     return (
-      <div className="group relative">
-        <button 
-          disabled 
-          className="w-8 h-8 flex items-center justify-center rounded-full bg-gray-100 dark:bg-slate-700 text-gray-400 dark:text-slate-500 cursor-not-allowed transition-colors"
-        >
-          <BellOff size={16} />
-        </button>
-        <span className="absolute bottom-full left-1/2 transform -translate-x-1/2 mb-2 w-max px-2 py-1 bg-gray-800 dark:bg-black text-white text-[10px] rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-50">
-          Notificaciones Bloqueadas
-        </span>
-      </div>
-    );
-  }
-
-  if (registered || (permissionState === 'granted' && localStorage.getItem('push_token_registered'))) {
-    return (
-      <div className="relative group cursor-help">
-        <button className="w-8 h-8 flex items-center justify-center rounded-full bg-secondary-50 dark:bg-secondary-900/30 text-secondary-600 dark:text-secondary-400 hover:bg-secondary-100 dark:hover:bg-secondary-900/50 transition-all duration-300">
-          <Bell size={16} className="fill-secondary-500/20" />
-        </button>
-        <span className="absolute top-0 right-0 w-2.5 h-2.5 bg-secondary-500 rounded-full border-2 border-white dark:border-slate-800 shadow-sm animate-pulse"></span>
-        
-        <span className="absolute bottom-full left-1/2 transform -translate-x-1/2 mb-2 w-max px-2 py-1 bg-gray-900 dark:bg-black text-white text-[10px] font-medium rounded shadow-lg opacity-0 group-hover:opacity-100 transition-all duration-200 pointer-events-none z-50 flex items-center gap-1">
-          <Check size={10} className="text-secondary-400" />
-          Alertas Activas
-        </span>
-      </div>
+      <button
+        type="button"
+        disabled
+        title="Notificaciones bloqueadas en el navegador"
+        className="w-8 h-8 flex items-center justify-center rounded-lg bg-slate-200 dark:bg-white/5 text-slate-400 cursor-not-allowed"
+      >
+        <BellOff size={16} />
+      </button>
     );
   }
 
   return (
-    <div className="relative group">
-      <button 
-        onClick={handleRequestPermission}
-        disabled={loading}
-        className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-primary-50 dark:hover:bg-primary-900/30 text-gray-400 dark:text-gray-500 hover:text-primary-600 dark:hover:text-primary-400 transition-all duration-300"
-      >
-        {loading ? (
-          <Loader2 size={16} className="animate-spin text-primary-500" />
-        ) : (
-          <div className="relative">
-            <Bell size={16} />
-            <span className="absolute -top-1 -right-1 w-2 h-2 bg-accent-500 rounded-full border-2 border-white dark:border-slate-800"></span>
-          </div>
-        )}
-      </button>
-      <span className="absolute bottom-full left-1/2 transform -translate-x-1/2 mb-2 w-max px-2 py-1 bg-primary-600 text-white text-[10px] font-bold rounded shadow-xl opacity-0 group-hover:opacity-100 transition-all duration-200 pointer-events-none z-50">
-        Activar Alertas PWA
-      </span>
-    </div>
+    <button
+      type="button"
+      onClick={handleToggleNotifications}
+      disabled={loading}
+      title={
+        isSubscribed
+          ? 'Notificaciones Push activas (clic para desactivar)'
+          : permissionState === 'granted'
+            ? 'Alertas activas'
+            : 'Activar alertas'
+      }
+      aria-label={isSubscribed ? 'Desactivar notificaciones Push' : 'Configurar notificaciones'}
+      className={`relative w-8 h-8 flex items-center justify-center rounded-lg transition-colors ${
+        permissionState === 'granted'
+          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+          : 'text-slate-500 hover:bg-primary-500/15 hover:text-primary-500'
+      }`}
+    >
+      {loading ? <Loader2 size={16} className="animate-spin" /> : <Bell size={16} />}
+      {permissionState === 'granted' && (
+        <span className="absolute top-1 right-1 w-2 h-2 bg-emerald-500 rounded-full" />
+      )}
+    </button>
   );
 };

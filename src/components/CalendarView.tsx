@@ -1,529 +1,632 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import FullCalendar from '@fullcalendar/react';
 import dayGridPlugin from '@fullcalendar/daygrid';
 import timeGridPlugin from '@fullcalendar/timegrid';
-import interactionPlugin from '@fullcalendar/interaction';
+import interactionPlugin, { type DateClickArg } from '@fullcalendar/interaction';
 import listPlugin from '@fullcalendar/list';
 import esLocale from '@fullcalendar/core/locales/es';
-import { calendarService } from '../services/api';
-import { X, Clock, AlignLeft, Calendar as CalendarIcon, Plus } from 'lucide-react';
+import type { DatesSetArg, EventClickArg, EventDropArg } from '@fullcalendar/core';
+import { X, Clock, AlignLeft, Plus, CheckCircle2, Edit3, Trash2, Share2 } from 'lucide-react';
+import toast from 'react-hot-toast';
+import {
+  useCompleteEvent,
+  useDeleteEvent,
+  useEvents,
+  useFamilyMembers,
+  useUpdateEvent,
+} from '../hooks/useFamilyData';
+import { useAuth } from '../context/AuthContext';
+import { calendarService, extractApiError } from '../services/api';
 import { EventModal } from './EventModal';
+import { UXFeedback } from '../lib/UXInteractions';
+import { formatLocalDate, formatLocalTime } from '../lib/dateUtils';
+import type { CalendarEvent, EventShare } from '../types';
+
+const CATEGORY_COLORS: Record<string, string> = {
+  work: '#3b82f6',
+  school: '#6366f1',
+  health: '#ef4444',
+  leisure: '#10b981',
+  personal: '#06b6d4',
+  family: '#8b5cf6',
+  home: '#0ea5e9',
+  general: '#64748b',
+  other: '#64748b',
+};
 
 interface CalendarViewProps {
-  refreshTrigger: number;
+  focusedEvent?: { id: string; date?: string; nonce: number } | null;
 }
 
-// Forma mínima del evento tal como FullCalendar lo consume internamente
-interface SelectedEventDetail {
-  id: string;
-  title: string;
-  start: Date;
-  end: Date | null;
-  category: string;
-  description?: string | null;
-  color: string;
-  has_conflict?: boolean;
-  conflict_details?: string | null;
-}
+export const CalendarView: React.FC<CalendarViewProps> = ({ focusedEvent }) => {
+  const { user, refreshUser } = useAuth();
+  const calendarRef = useRef<FullCalendar | null>(null);
+  const [visibleRange, setVisibleRange] = useState<{ start: string; end: string } | undefined>(
+    undefined
+  );
+  const { data: rawEvents = [], isLoading } = useEvents(Boolean(visibleRange), visibleRange);
+  const { data: members = [] } = useFamilyMembers(Boolean(user?.family_id));
+  const updateEvent = useUpdateEvent();
+  const deleteEvent = useDeleteEvent();
+  const completeEvent = useCompleteEvent();
 
-interface FullCalendarEventInput {
-  id: string;
-  title: string;
-  start: string;
-  end: string;
-  backgroundColor: string;
-  borderColor: string;
-  textColor: string;
-  classNames: string[];
-  extendedProps: {
-    category: string;
-    description?: string | null;
-    has_conflict?: boolean;
-    conflict_details?: string | null;
-  };
-}
+  const isFamilyAdmin = user?.family_role === 'admin';
+  const isFamilyMod = user?.family_role === 'moderator';
 
-export const CalendarView: React.FC<CalendarViewProps> = ({ refreshTrigger }) => {
-  const [events, setEvents] = useState<FullCalendarEventInput[]>([]);
-  const [selectedEvent, setSelectedEvent] = useState<SelectedEventDetail | null>(null);
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
-  const [isDeleting, setIsDeleting] = useState(false);
+  const canEditEvent = useCallback(
+    (evt: CalendarEvent) => {
+      if (evt.title === 'Ocupado') return false;
+      if (typeof evt.can_edit === 'boolean') return evt.can_edit;
+      if (evt.owner_id === user?.id) return true;
+      return evt.visibility === 'family' && (isFamilyAdmin || isFamilyMod);
+    },
+    [user?.id, isFamilyAdmin, isFamilyMod]
+  );
+
+  const canCompleteEvent = useCallback(
+    (evt: CalendarEvent) => {
+      if (evt.status === 'completed' || evt.title === 'Ocupado') return false;
+      if (typeof evt.can_complete === 'boolean') return evt.can_complete;
+      return true;
+    },
+    []
+  );
+
+  const canDeleteEvent = useCallback(
+    (evt: CalendarEvent) => {
+      if (evt.title === 'Ocupado') return false;
+      if (evt.owner_id === user?.id) return true;
+      return evt.visibility === 'family' && isFamilyAdmin;
+    },
+    [user?.id, isFamilyAdmin]
+  );
+
+  const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
+  const [isDetailOpen, setIsDetailOpen] = useState(false);
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [isEditOpen, setIsEditOpen] = useState(false);
+  const [createInitialDate, setCreateInitialDate] = useState<Date | undefined>(undefined);
+
+  // Estado para compartir eventos
+  const [isShareOpen, setIsShareOpen] = useState(false);
+  const [shares, setShares] = useState<EventShare[]>([]);
+  const [isLoadingShares, setIsLoadingShares] = useState(false);
+  const [shareMemberId, setShareMemberId] = useState('');
+  const [shareEmail, setShareEmail] = useState('');
+  const [shareCanEdit, setShareCanEdit] = useState(false);
+  const [isSharing, setIsSharing] = useState(false);
+
+  const isEventOwner = Boolean(selectedEvent && user && selectedEvent.owner_id === user.id);
+  const handledFocusNonceRef = useRef<number | null>(null);
+
+  const loadShares = useCallback(async (eventId: string) => {
+    setIsLoadingShares(true);
+    try {
+      const list = await calendarService.getEventShares(eventId);
+      setShares(list);
+    } catch (error) {
+      toast.error(extractApiError(error, 'No se pudieron cargar los compartidos'));
+    } finally {
+      setIsLoadingShares(false);
+    }
+  }, []);
 
   useEffect(() => {
-    loadEvents();
-  }, [refreshTrigger]);
+    if (isDetailOpen && isShareOpen && isEventOwner && selectedEvent) {
+      void loadShares(selectedEvent.id);
+    }
+  }, [isDetailOpen, isShareOpen, isEventOwner, selectedEvent, loadShares]);
 
-  const loadEvents = async () => {
+  useEffect(() => {
+    if (!isDetailOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsDetailOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isDetailOpen]);
+
+  useEffect(() => {
+    if (!focusedEvent?.id || handledFocusNonceRef.current === focusedEvent.nonce) return;
+
+    if (focusedEvent.date) {
+      const target = new Date(focusedEvent.date);
+      if (!Number.isNaN(target.getTime())) {
+        calendarRef.current?.getApi().gotoDate(target);
+      }
+    }
+    const existing = rawEvents.find((e) => e.id === focusedEvent.id);
+    if (existing) {
+      handledFocusNonceRef.current = focusedEvent.nonce;
+      setSelectedEvent(existing);
+      setIsShareOpen(false);
+      setShares([]);
+      setIsDetailOpen(true);
+      return;
+    }
+    let cancelled = false;
+    void calendarService
+      .getEvent(focusedEvent.id)
+      .then((evt) => {
+        if (cancelled) return;
+        handledFocusNonceRef.current = focusedEvent.nonce;
+        if (evt.start_time) {
+          const target = new Date(evt.start_time);
+          if (!Number.isNaN(target.getTime())) {
+            calendarRef.current?.getApi().gotoDate(target);
+          }
+        }
+        setSelectedEvent(evt);
+        setIsShareOpen(false);
+        setShares([]);
+        setIsDetailOpen(true);
+      })
+      .catch(() => {
+        if (!cancelled) handledFocusNonceRef.current = focusedEvent.nonce;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [focusedEvent, rawEvents]);
+
+  const handleDatesSet = useCallback((info: DatesSetArg) => {
+    const start = info.start.toISOString();
+    const end = info.end.toISOString();
+    setVisibleRange((prev) => (prev && prev.start === start && prev.end === end ? prev : { start, end }));
+  }, []);
+
+  const handleShareSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedEvent) return;
+    const trimmedEmail = shareEmail.trim();
+    if (!shareMemberId && !trimmedEmail) {
+      toast.error('Selecciona un miembro o ingresa un correo electrónico.');
+      return;
+    }
+    setIsSharing(true);
     try {
-      const data = await calendarService.getEvents();
-      const formattedEvents: FullCalendarEventInput[] = data.map((evt) => ({
-        id: evt.id?.toString() ?? '',
-        title: evt.title,
+      const created = await calendarService.shareEvent(selectedEvent.id, {
+        ...(shareMemberId ? { shared_with_user_id: shareMemberId } : { email: trimmedEmail }),
+        can_edit: shareCanEdit,
+      });
+      setShares((prev) => [...prev, created]);
+      setShareMemberId('');
+      setShareEmail('');
+      setShareCanEdit(false);
+      toast.success('Evento compartido');
+    } catch (error) {
+      toast.error(extractApiError(error, 'No se pudo compartir el evento'));
+    } finally {
+      setIsSharing(false);
+    }
+  };
+
+  const handleUnshare = async (shareId: string) => {
+    if (!selectedEvent) return;
+    try {
+      await calendarService.unshareEvent(selectedEvent.id, shareId);
+      setShares((prev) => prev.filter((s) => s.id !== shareId));
+      toast.success('Acceso revocado');
+    } catch (error) {
+      toast.error(extractApiError(error, 'No se pudo revocar el acceso'));
+    }
+  };
+
+  const availableShareMembers = useMemo(() => {
+    const sharedUserIds = new Set(shares.map((s) => s.shared_with_user_id));
+    return members.filter((m) => m.id !== user?.id && !sharedUserIds.has(m.id));
+  }, [members, shares, user?.id]);
+
+  const calendarEvents = useMemo(
+    () =>
+      rawEvents.map((evt) => ({
+        id: evt.id,
+        title: evt.status === 'completed' ? `✓ ${evt.title}` : evt.title,
         start: evt.start_time,
         end: evt.end_time,
-        backgroundColor: getCategoryColor(evt.category),
+        editable: canEditEvent(evt),
+        backgroundColor: CATEGORY_COLORS[evt.category] ?? '#64748b',
         borderColor: 'transparent',
         textColor: '#ffffff',
         classNames: [
-          'custom-event-animation',
           evt.title === 'Ocupado' ? 'event-busy' : '',
-          evt.has_conflict ? 'event-conflict' : ''
-        ],
-        extendedProps: {
-          category: evt.category,
-          description: evt.description,
-          has_conflict: evt.has_conflict,
-          conflict_details: evt.conflict_details,
+          evt.has_conflict ? 'event-conflict' : '',
+          evt.status === 'completed' ? 'opacity-65' : '',
+        ].filter(Boolean),
+        extendedProps: { raw: evt },
+      })),
+    [rawEvents, canEditEvent]
+  );
+
+  const handleEventDrop = async (info: EventDropArg) => {
+    if (!info.event.start) return;
+    try {
+      await updateEvent.mutateAsync({
+        id: info.event.id,
+        data: {
+          start_time: info.event.start.toISOString(),
+          end_time: (
+            info.event.end ?? new Date(info.event.start.getTime() + 3_600_000)
+          ).toISOString(),
         },
-      }));
-      setEvents(formattedEvents);
-    } catch (error) {
-      console.error("Error cargando eventos:", error);
+      });
+      toast.success('Evento reprogramado');
+    } catch {
+      info.revert();
+      toast.error('No se pudo reprogramar el evento');
     }
   };
 
-  // EventDropArg de @fullcalendar/interaction — tipado como unknown para evitar any
-  const handleEventDrop = async (info: Record<string, unknown>) => {
-    const event = info.event as { id: string; start: Date; end: Date | null; };
-    try {
-      await calendarService.updateEvent(parseInt(event.id, 10), {
-        start_time: event.start.toISOString(),
-        end_time: (event.end ?? event.start).toISOString(),
-      });
-      loadEvents();
-    } catch (error) {
-      (info.revert as () => void)();
-      console.error('Error actualizando evento:', error);
-    }
+  const handleEventClick = (info: EventClickArg) => {
+    const raw = info.event.extendedProps.raw as CalendarEvent | undefined;
+    if (!raw) return;
+    setSelectedEvent(raw);
+    setIsShareOpen(false);
+    setShares([]);
+    setShareMemberId('');
+    setShareEmail('');
+    setShareCanEdit(false);
+    setIsDetailOpen(true);
+  };
+
+  const handleDateClick = (info: DateClickArg) => {
+    setCreateInitialDate(info.date);
+    setIsCreateOpen(true);
   };
 
   const handleDelete = async () => {
     if (!selectedEvent) return;
     if (!window.confirm('¿Seguro que quieres eliminar este evento?')) return;
-
-    setIsDeleting(true);
     try {
-      await calendarService.deleteEvent(parseInt(selectedEvent.id, 10));
-      setIsModalOpen(false);
-      loadEvents();
-    } catch (error) {
-      console.error("Error eliminando:", error);
-    } finally {
-      setIsDeleting(false);
+      await deleteEvent.mutateAsync(selectedEvent.id);
+      toast.success('Evento eliminado');
+      setIsDetailOpen(false);
+    } catch {
+      toast.error('No tienes permiso o ocurrió un error al eliminar.');
     }
   };
 
-  // EventClickArg de @fullcalendar/interaction
-  const handleEventClick = (info: Record<string, unknown>) => {
-    const event = info.event as {
-      id: string;
-      title: string;
-      start: Date;
-      end: Date | null;
-      backgroundColor: string;
-      extendedProps: { 
-        category: string; 
-        description?: string | null;
-        has_conflict?: boolean;
-        conflict_details?: string | null;
-      };
-    };
-    setSelectedEvent({
-      id: event.id,
-      title: event.title,
-      start: event.start,
-      end: event.end,
-      category: event.extendedProps.category,
-      description: event.extendedProps.description,
-      color: event.backgroundColor,
-      has_conflict: event.extendedProps.has_conflict,
-      conflict_details: event.extendedProps.conflict_details,
-    } as any);
-    setIsModalOpen(true);
+  const handleComplete = async () => {
+    if (!selectedEvent) return;
+    try {
+      await completeEvent.mutateAsync(selectedEvent.id);
+      await refreshUser();
+      UXFeedback.playSound('success');
+      UXFeedback.vibrate('success');
+      toast.success('¡Evento completado! +10 XP', { icon: '✨' });
+      setIsDetailOpen(false);
+    } catch {
+      toast.error('No se pudo completar el evento.');
+    }
   };
 
-  const getCategoryColor = (cat: string) => {
-    const colors: Record<string, string> = {
-      work: '#7c3aed',    // Morado Primario
-      school: '#8b5cf6',  // Morado Claro
-      health: '#ef4444',  // Rojo (Urgente/Salud)
-      leisure: '#10b981', // Verde Esmeralda (Ocio)
-      other: '#64748b',   // Gris
-    };
-    return colors[cat] || colors.other;
-  };
+  const selectedColor = selectedEvent ? CATEGORY_COLORS[selectedEvent.category] ?? '#64748b' : '#64748b';
 
   return (
-    <div className="h-full bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-gray-200 dark:border-slate-700 p-1 overflow-hidden flex flex-col transition-colors duration-300 relative">
+    <div className="h-full glass-panel p-2 sm:p-4 overflow-hidden flex flex-col relative">
       <style>{`
-        /* --- GENERAL TEXT --- */
         .fc { font-family: 'Inter', sans-serif; }
-        
-        /* Título del Calendario */
-        .fc-toolbar-title { 
-          font-size: 1.25rem !important; 
-          font-weight: 800; 
-          color: #1e293b; 
-          text-transform: capitalize;
-          letter-spacing: -0.025em;
-        }
-        .dark .fc-toolbar-title {
-          color: #f1f5f9; /* Slate-100 en modo oscuro */
-        }
-
-        /* --- BOTONES DEL TOOLBAR --- */
-        .fc-button {
-          border-radius: 10px !important;
-          font-weight: 600 !important;
-          font-size: 0.85rem !important;
-          padding: 8px 16px !important;
-          text-transform: capitalize;
-          box-shadow: none !important;
-          transition: all 0.2s ease !important;
-          border: 1px solid transparent !important;
-        }
-        
-        /* Botones "Mes/Semana/Día" inactivos (Ghost) */
-        .fc-button-primary {
-          background-color: transparent !important;
-          color: #64748b !important;
-          border-color: transparent !important;
-        }
-        .dark .fc-button-primary {
-          color: #94a3b8 !important; /* Slate-400 */
-        }
-        
-        .fc-button-primary:hover {
-          background-color: #f1f5f9 !important;
-          color: #0f172a !important;
-        }
-        .dark .fc-button-primary:hover {
-          background-color: #334155 !important; /* Slate-700 */
-          color: #f8fafc !important;
-        }
-
-        /* Botones Activos */
-        .fc-button-primary:not(:disabled).fc-button-active, 
-        .fc-button-primary:not(:disabled):active {
-          background-color: #f5f3ff !important;
-          color: #7c3aed !important;
-          border-color: #ddd6fe !important;
-        }
-        .dark .fc-button-primary:not(:disabled).fc-button-active, 
-        .dark .fc-button-primary:not(:disabled):active {
-          background-color: #4c1d95 !important; /* Purple-900 */
-          color: #c4b5fd !important; /* Purple-300 */
-          border-color: #5b21b6 !important;
-        }
-
-        /* Botón HOY */
-        .fc-today-button {
-          background-color: #7c3aed !important;
-          color: white !important;
-          opacity: 0.9;
-        }
-        .fc-today-button:hover {
-          background-color: #6d28d9 !important;
-          opacity: 1;
-          transform: translateY(-1px);
-          box-shadow: 0 4px 6px -1px rgba(124, 58, 237, 0.2);
-        }
-
-        /* Botones Navegación (< >) */
-        .fc-prev-button, .fc-next-button {
-          background-color: white !important;
-          border: 1px solid #e2e8f0 !important;
-          color: #64748b !important;
-          width: 36px;
-          height: 36px;
-          padding: 0 !important;
-          border-radius: 50% !important;
-          display: flex; align-items: center; justify-content: center;
-        }
-        .dark .fc-prev-button, .dark .fc-next-button {
-          background-color: #1e293b !important; /* Slate-800 */
-          border-color: #334155 !important; /* Slate-700 */
-          color: #cbd5e1 !important;
-        }
-
-        .fc-prev-button:hover, .fc-next-button:hover {
-          border-color: #7c3aed !important;
-          color: #7c3aed !important;
-        }
-        .dark .fc-prev-button:hover, .dark .fc-next-button:hover {
-          border-color: #8b5cf6 !important;
-          color: #8b5cf6 !important;
-        }
-
-        /* --- TABLA / GRID --- */
-        .fc-theme-standard td, .fc-theme-standard th {
-          border-color: #f1f5f9;
-        }
-        .dark .fc-theme-standard td, .dark .fc-theme-standard th {
-          border-color: #334155; /* Slate-700 para bordes oscuros */
-        }
-
-        /* Cabeceras de días (Lun, Mar...) */
-        .fc-col-header-cell-cushion {
-          color: #64748b;
-          font-weight: 600;
-          text-transform: uppercase;
-          font-size: 0.75rem;
-          padding: 10px 0;
-        }
-        .dark .fc-col-header-cell-cushion {
-          color: #94a3b8; /* Slate-400 */
-        }
-
-        /* Números de día */
-        .fc-daygrid-day-number {
-          color: #475569;
-          font-weight: 500;
-          width: 28px;
-          height: 28px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          margin: 4px;
-          border-radius: 50%;
-        }
-        .dark .fc-daygrid-day-number {
-          color: #cbd5e1; /* Slate-300 */
-        }
-        
-        .fc-daygrid-day-number:hover {
-          background-color: #f1f5f9;
-          color: #7c3aed;
-        }
-        .dark .fc-daygrid-day-number:hover {
-          background-color: #334155;
-          color: #a78bfa;
-        }
-
-        /* Día Actual (Hoy) */
-        .fc-day-today .fc-daygrid-day-number {
-          background-color: #dc2626; /* ROJO */
-          color: white;
-          font-weight: bold;
-        }
-        .fc-day-today {
-          background-color: #fef2f2 !important; /* Fondo rojo muy tenue */
-        }
-        .dark .fc-day-today {
-          background-color: rgba(220, 38, 38, 0.1) !important; /* Fondo rojo transparente en modo oscuro */
-        }
-
-        /* Textos de horas en vista semanal */
-        .fc-timegrid-slot-label-cushion {
-           color: #64748b;
-        }
-        .dark .fc-timegrid-slot-label-cushion {
-           color: #94a3b8;
-        }
-
-        /* --- EVENTOS --- */
-        .fc-event {
-          border-radius: 6px;
-          border: none;
-          box-shadow: 0 2px 4px rgba(0,0,0,0.05);
-          transition: transform 0.1s ease, box-shadow 0.1s ease;
-          font-size: 0.75rem;
-          font-weight: 500;
-          padding: 1px 2px;
-        }
-        .fc-event:hover {
-          transform: scale(1.02);
-          box-shadow: 0 4px 6px rgba(0,0,0,0.1);
-          z-index: 50;
-          cursor: pointer;
-        }
-        
-        /* --- LINEA DE TIEMPO (Ahora) --- */
-        .fc-timegrid-now-indicator-line {
-          border-color: #ef4444; /* ROJO intenso */
-          border-width: 2px;
-        }
-        .fc-timegrid-now-indicator-arrow {
-          border-color: #ef4444;
-          border-width: 6px;
-        }
-        
-        /* --- VISTA DE LISTA (AGENDA) --- */
-        .fc-list {
-          border: none !important;
-        }
-        .fc-list-event:hover td {
-          background-color: #f8fafc !important;
-        }
-        .dark .fc-list-event:hover td {
-          background-color: #1e293b !important;
-        }
-        .fc-list-day-cushion {
-          background-color: #f1f5f9 !important;
-        }
-        .dark .fc-list-day-cushion {
-          background-color: #334155 !important;
-          color: #e2e8f0 !important;
-        }
-        .fc-list-event-title {
-          color: #1e293b;
-          font-weight: 500;
-        }
-        .dark .fc-list-event-title {
-          color: #f1f5f9;
-        }
-        .fc-list-event-time {
-          color: #64748b;
-        }
-        .dark .fc-list-event-time {
-          color: #94a3b8;
-        }
-
-        /* --- CLASE OCUPADO (BUSY) --- */
-        .event-busy {
-          background-image: repeating-linear-gradient(
-            45deg,
-            rgba(0, 0, 0, 0.05),
-            rgba(0, 0, 0, 0.05) 10px,
-            rgba(0, 0, 0, 0) 10px,
-            rgba(0, 0, 0, 0) 20px
-          ) !important;
-          opacity: 0.8;
-        }
-
-        /* --- CLASE CONFLICTO (CONFLICTO) --- */
-        .event-conflict {
-          border: 3px solid #ef4444 !important;
-          box-shadow: 0 0 10px rgba(239, 68, 68, 0.4) !important;
-          animation: conflict-pulse 2s infinite;
-        }
-
-        @keyframes conflict-pulse {
-          0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
-          70% { box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); }
-          100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
-        }
-        .dark .event-busy {
-          background-image: repeating-linear-gradient(
-            45deg,
-            rgba(255, 255, 255, 0.05),
-            rgba(255, 255, 255, 0.05) 10px,
-            rgba(255, 255, 255, 0) 10px,
-            rgba(255, 255, 255, 0) 20px
-          ) !important;
-        }
-
+        .fc-toolbar { flex-wrap: wrap; gap: 0.5rem; }
+        .fc-toolbar-title { font-size: 1.15rem !important; font-weight: 800; color: #0f172a; text-transform: capitalize; }
+        .dark .fc-toolbar-title { color: #f8fafc; }
+        .fc-button { border-radius: 10px !important; font-weight: 600 !important; font-size: 0.8rem !important; padding: 6px 12px !important; box-shadow: none !important; border: 1px solid transparent !important; text-transform: capitalize; }
+        .fc-button-primary { background: transparent !important; color: #64748b !important; }
+        .dark .fc-button-primary { color: #94a3b8 !important; }
+        .fc-button-primary:hover { background: rgba(148,163,184,0.15) !important; color: #0f172a !important; }
+        .dark .fc-button-primary:hover { color: #f8fafc !important; }
+        .fc-button-primary:not(:disabled).fc-button-active { background: color-mix(in srgb, var(--color-primary-500) 20%, transparent) !important; color: var(--color-primary-600) !important; }
+        .dark .fc-button-primary:not(:disabled).fc-button-active { color: var(--color-primary-300) !important; }
+        .fc-today-button { background: var(--color-primary-600) !important; color: #fff !important; }
+        .fc-theme-standard td, .fc-theme-standard th { border-color: rgba(148,163,184,0.2); }
+        .dark .fc-theme-standard td, .dark .fc-theme-standard th { border-color: rgba(148,163,184,0.14); }
+        .fc-col-header-cell-cushion { font-size: 0.72rem; text-transform: uppercase; font-weight: 700; color: #64748b; }
+        .dark .fc-col-header-cell-cushion { color: #94a3b8; }
+        .fc-daygrid-day-number { font-weight: 600; font-size: 0.8rem; color: #475569; }
+        .dark .fc-daygrid-day-number { color: #cbd5e1; }
+        .fc-day-today { background-color: color-mix(in srgb, var(--color-primary-500) 10%, transparent) !important; }
+        .fc-timegrid-slot-label-cushion { color: #64748b; font-size: 0.72rem; }
+        .dark .fc-timegrid-slot-label-cushion { color: #94a3b8; }
+        .fc-event { border-radius: 6px; padding: 1px 4px; font-size: 0.75rem; font-weight: 600; cursor: pointer; }
+        .event-busy { background-image: repeating-linear-gradient(45deg, rgba(0,0,0,0.08), rgba(0,0,0,0.08) 8px, transparent 8px, transparent 16px) !important; opacity: 0.85; }
+        .event-conflict { border: 2px solid #ef4444 !important; box-shadow: 0 0 10px rgba(239,68,68,0.5) !important; }
+        .fc-list-day-cushion { background-color: rgba(148,163,184,0.12) !important; }
+        .dark .fc-list-event:hover td { background-color: rgba(255,255,255,0.04) !important; }
       `}</style>
+
+      {isLoading && (
+        <div className="absolute top-3 right-3 z-20 flex items-center gap-2 px-3 py-1 rounded-full bg-primary-500/15 text-primary-600 dark:text-primary-300 text-xs font-semibold">
+          <span className="w-3 h-3 border-2 border-primary-500 border-t-transparent rounded-full animate-spin" />
+          Sincronizando...
+        </div>
+      )}
+
       <FullCalendar
+        ref={calendarRef}
         plugins={[dayGridPlugin, timeGridPlugin, interactionPlugin, listPlugin]}
         initialView="dayGridMonth"
         locale={esLocale}
         headerToolbar={{
           left: 'prev,next today',
           center: 'title',
-          right: 'dayGridMonth,timeGridWeek,timeGridDay,listWeek'
+          right: 'dayGridMonth,timeGridWeek,timeGridDay,listWeek',
         }}
         buttonText={{
           today: 'Hoy',
           month: 'Mes',
           week: 'Semana',
           day: 'Día',
-          list: 'Agenda'
+          list: 'Agenda',
         }}
-        navLinks={true}
+        navLinks
         slotDuration="00:30:00"
         slotLabelInterval="01:00"
         slotMinTime="06:00:00"
-        events={events}
-        editable={true}
-        droppable={true}
-        selectable={true}
-        selectMirror={true}
-        dayMaxEvents={true}
-        weekends={true}
+        events={calendarEvents}
+        editable
+        selectable
+        dayMaxEvents
+        weekends
         height="100%"
         allDayText="Todo el día"
         eventClick={handleEventClick}
         eventDrop={handleEventDrop}
+        dateClick={handleDateClick}
+        datesSet={handleDatesSet}
       />
 
-      {/* Modal de Detalles del Evento */}
-      {isModalOpen && selectedEvent && (
-        <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
-          <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-gray-100 dark:border-slate-700 transform transition-all animate-in fade-in zoom-in duration-200">
-            {/* Header con color de categoría */}
-            <div className="h-24 relative" style={{ backgroundColor: selectedEvent.color }}>
+      {/* Botón Flotante para crear evento (reubicado para no solaparse con ChatWidget) */}
+      <button
+        id="calendar-create-event"
+        type="button"
+        onClick={() => {
+          setCreateInitialDate(new Date());
+          setIsCreateOpen(true);
+        }}
+        aria-label="Crear nuevo evento"
+        className="fixed bottom-36 lg:bottom-24 right-4 lg:right-6 z-30 w-12 h-12 sm:w-14 sm:h-14 bg-gradient-to-r from-primary-600 to-secondary-600 hover:from-primary-500 hover:to-secondary-500 text-white rounded-full shadow-lg flex items-center justify-center transition-transform hover:scale-110 active:scale-95 group"
+      >
+        <Plus className="w-6 h-6 group-hover:rotate-90 transition-transform duration-300" />
+      </button>
+
+      {/* Modal detalle de evento */}
+      {isDetailOpen && selectedEvent && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="event-detail-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsDetailOpen(false);
+          }}
+        >
+          <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200 dark:border-slate-700">
+            <div className="h-24 relative p-5 flex items-end" style={{ backgroundColor: selectedColor }}>
               <button
-                onClick={() => setIsModalOpen(false)}
-                className="absolute top-4 right-4 p-2 bg-black/20 hover:bg-black/30 text-white rounded-full transition-colors backdrop-blur-md"
+                type="button"
+                onClick={() => setIsDetailOpen(false)}
+                aria-label="Cerrar detalle"
+                className="absolute top-3 right-3 p-2 bg-black/20 hover:bg-black/30 text-white rounded-full"
               >
-                <X size={18} />
+                <X size={16} />
               </button>
-              <div className="absolute bottom-4 left-6 text-white">
-                <span className="inline-block px-2 py-0.5 rounded-md bg-black/20 backdrop-blur-md text-xs font-bold uppercase tracking-wider mb-1">
-                  {selectedEvent.category || 'Evento'}
+              <div className="text-white">
+                <span className="inline-block px-2 py-0.5 rounded bg-black/20 text-[10px] font-bold uppercase tracking-wider mb-1">
+                  {selectedEvent.category}
                 </span>
-                <h3 className="text-xl font-bold leading-tight shadow-sm">{selectedEvent.title}</h3>
+                <h3 id="event-detail-title" className="text-xl font-bold leading-tight">
+                  {selectedEvent.title}
+                </h3>
               </div>
             </div>
 
-            <div className="p-6 space-y-4">
-              <div className="flex items-start gap-3 text-slate-600 dark:text-slate-300">
+            <div className="p-5 space-y-4">
+              <div className="flex items-start gap-3 text-slate-700 dark:text-slate-300">
                 <Clock className="w-5 h-5 mt-0.5 text-slate-400" />
                 <div>
-                  <p className="font-medium">
-                    {selectedEvent.start.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })}
+                  <p className="font-medium capitalize">
+                    {formatLocalDate(
+                      selectedEvent.start_time,
+                      {
+                        weekday: 'long',
+                        day: 'numeric',
+                        month: 'long',
+                      },
+                      'Fecha inválida'
+                    )}
                   </p>
                   <p className="text-sm text-slate-500 dark:text-slate-400">
-                    {selectedEvent.start.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}
-                    {selectedEvent.end && ` - ${selectedEvent.end.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}`}
+                    {formatLocalTime(selectedEvent.start_time, {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}{' '}
+                    -{' '}
+                    {formatLocalTime(selectedEvent.end_time, {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
                   </p>
                 </div>
               </div>
 
               {selectedEvent.description && (
-                <div className="flex items-start gap-3 text-slate-600 dark:text-slate-300">
+                <div className="flex items-start gap-3 text-slate-700 dark:text-slate-300">
                   <AlignLeft className="w-5 h-5 mt-0.5 text-slate-400" />
                   <p className="text-sm leading-relaxed">{selectedEvent.description}</p>
                 </div>
               )}
 
-              {(selectedEvent as any).has_conflict && (
-                <div className="flex items-start gap-3 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl animate-pulse">
-                  <span className="text-lg">⚠️</span>
-                  <div>
-                    <p className="text-xs font-bold text-red-600 dark:text-red-400 uppercase tracking-wider">Conflicto de Horario</p>
-                    <p className="text-sm text-red-700 dark:text-red-300">{(selectedEvent as any).conflict_details}</p>
-                  </div>
+              {selectedEvent.has_conflict && (
+                <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-xs text-red-700 dark:text-red-300">
+                  <strong className="uppercase tracking-wider block mb-0.5">
+                    Conflicto de horario
+                  </strong>
+                  {selectedEvent.conflict_details}
                 </div>
               )}
 
-              <div className="pt-6 flex justify-between items-center border-t border-slate-100 dark:border-slate-700 mt-2">
-                <button
-                  onClick={handleDelete}
-                  disabled={isDeleting}
-                  className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors flex items-center gap-1.5 text-sm font-medium"
-                >
-                  {isDeleting ? 'Eliminando...' : 'Eliminar'}
-                </button>
-                <div className="flex gap-2">
+              {isEventOwner && (
+                <div className="border-t border-slate-200 dark:border-slate-700 pt-3 space-y-3">
                   <button
-                    onClick={() => setIsModalOpen(false)}
-                    className="px-4 py-2 text-sm font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                    type="button"
+                    onClick={() => setIsShareOpen((prev) => !prev)}
+                    className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 hover:text-primary-500 transition-colors"
                   >
-                    Cerrar
+                    <span className="inline-flex items-center gap-1.5">
+                      <Share2 className="w-3.5 h-3.5 text-primary-500" />
+                      Compartir {shares.length > 0 ? `(${shares.length})` : ''}
+                    </span>
+                    <span className="text-[11px] font-medium normal-case text-slate-400">
+                      {isShareOpen ? 'Ocultar' : 'Gestionar'}
+                    </span>
                   </button>
-                  {selectedEvent.title !== 'Ocupado' && (
+
+                  {isShareOpen && (
+                    <div className="space-y-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 p-3">
+                      {isLoadingShares ? (
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Cargando accesos...
+                        </p>
+                      ) : shares.length > 0 ? (
+                        <ul className="space-y-2 max-h-36 overflow-y-auto">
+                          {shares.map((s) => (
+                            <li
+                              key={s.id}
+                              className="flex items-center gap-2 text-xs bg-white dark:bg-slate-800/80 rounded-lg px-2.5 py-1.5 border border-slate-200/70 dark:border-slate-700"
+                            >
+                              <span
+                                className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[10px] font-bold shrink-0"
+                                style={{ backgroundColor: s.shared_with_user?.color ?? '#06b6d4' }}
+                              >
+                                {(s.shared_with_user?.full_name ?? 'US')
+                                  .substring(0, 2)
+                                  .toUpperCase()}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                  {s.shared_with_user?.full_name ?? s.shared_with_user_id}
+                                </p>
+                                {s.shared_with_user?.email && (
+                                  <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                                    {s.shared_with_user.email}
+                                  </p>
+                                )}
+                              </div>
+                              <span
+                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                                  s.can_edit
+                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                                    : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {s.can_edit ? 'Editar' : 'Lectura'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleUnshare(s.id)}
+                                aria-label="Revocar acceso"
+                                className="p-1 text-slate-400 hover:text-red-500 transition-colors"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Aún no has compartido este evento con nadie.
+                        </p>
+                      )}
+
+                      <form onSubmit={handleShareSubmit} className="space-y-2 pt-2 border-t border-slate-200/70 dark:border-slate-700">
+                        {availableShareMembers.length > 0 && (
+                          <select
+                            value={shareMemberId}
+                            onChange={(e) => {
+                              setShareMemberId(e.target.value);
+                              if (e.target.value) setShareEmail('');
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-100"
+                          >
+                            <option value="">Elegir miembro de la familia...</option>
+                            {availableShareMembers.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.full_name} ({m.email})
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <input
+                          type="email"
+                          value={shareEmail}
+                          onChange={(e) => {
+                            setShareEmail(e.target.value);
+                            if (e.target.value) setShareMemberId('');
+                          }}
+                          placeholder="O ingresar correo electrónico..."
+                          className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-100"
+                        />
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={shareCanEdit}
+                              onChange={(e) => setShareCanEdit(e.target.checked)}
+                              className="rounded border-slate-300 text-primary-600 focus:ring-primary-500"
+                            />
+                            Permitir editar
+                          </label>
+                          <button
+                            type="submit"
+                            disabled={isSharing}
+                            className="px-3 py-1.5 rounded-lg bg-primary-600 hover:bg-primary-500 text-white text-xs font-bold disabled:opacity-50"
+                          >
+                            {isSharing ? 'Compartiendo...' : 'Compartir'}
+                          </button>
+                        </div>
+                      </form>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-700 flex flex-wrap justify-between items-center gap-2">
+                {canDeleteEvent(selectedEvent) ? (
+                  <button
+                    type="button"
+                    onClick={handleDelete}
+                    disabled={deleteEvent.isPending}
+                    className="px-3 py-2 text-red-500 hover:bg-red-500/10 rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Eliminar
+                  </button>
+                ) : (
+                  <span />
+                )}
+
+                <div className="flex items-center gap-2">
+                  {canCompleteEvent(selectedEvent) && (
                     <button
-                      onClick={() => {
-                          setIsModalOpen(false);
-                          setIsEditModalOpen(true);
-                      }}
-                      className="px-4 py-2 text-sm font-bold bg-primary-500 hover:bg-primary-600 dark:bg-primary-600 dark:hover:bg-primary-700 text-white rounded-lg transition-all shadow-sm flex items-center gap-1.5"
+                      type="button"
+                      onClick={handleComplete}
+                      disabled={completeEvent.isPending}
+                      className="px-3 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
                     >
-                      ✏️ Editar
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Completar (+10 XP)
+                    </button>
+                  )}
+                  {canEditEvent(selectedEvent) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsDetailOpen(false);
+                        setIsEditOpen(true);
+                      }}
+                      className="px-3 py-2 bg-primary-600 hover:bg-primary-500 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Editar
                     </button>
                   )}
                 </div>
@@ -533,44 +636,19 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ refreshTrigger }) =>
         </div>
       )}
 
-      {/* Botón Flotante para Crear Evento */}
-      <button
-        id="calendar-create-event"
-        type="button"
-        onClick={() => setIsCreateModalOpen(true)}
-        aria-label="Crear nuevo evento"
-        className="absolute bottom-6 right-6 w-14 h-14 bg-gradient-to-r from-primary-600 to-secondary-600 hover:from-primary-500 hover:to-secondary-500 text-white rounded-full shadow-lg flex items-center justify-center transition-all hover:scale-110 active:scale-95 z-10 group"
-      >
-        <Plus className="w-6 h-6 group-hover:rotate-90 transition-transform duration-300" aria-hidden="true" />
-      </button>
-
-      {/* Modal de Crear Evento */}
       <EventModal
-        isOpen={isCreateModalOpen}
-        onClose={() => setIsCreateModalOpen(false)}
-        onEventCreated={() => {
-          loadEvents();
-          setIsCreateModalOpen(false);
-        }}
+        isOpen={isCreateOpen}
+        onClose={() => setIsCreateOpen(false)}
+        initialDate={createInitialDate}
+        existingEvents={rawEvents}
       />
 
-      {/* Modal de Editar Evento */}
       {selectedEvent && (
         <EventModal
-            isOpen={isEditModalOpen}
-            onClose={() => setIsEditModalOpen(false)}
-            initialEvent={{
-                id: parseInt(selectedEvent.id, 10),
-                title: selectedEvent.title,
-                start_time: selectedEvent.start.toISOString(),
-                end_time: (selectedEvent.end || selectedEvent.start).toISOString(),
-                category: selectedEvent.category,
-                description: selectedEvent.description || undefined,
-            } as any}
-            onEventCreated={() => {
-                loadEvents();
-                setIsEditModalOpen(false);
-            }}
+          isOpen={isEditOpen}
+          onClose={() => setIsEditOpen(false)}
+          initialEvent={selectedEvent}
+          existingEvents={rawEvents}
         />
       )}
     </div>

@@ -1,202 +1,153 @@
-import { motion } from 'framer-motion';
+import { useMemo } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
+
+function seededRand(seed: number): number {
+  const x = Math.sin(seed * 9301 + 49297) * 233280;
+  return x - Math.floor(x);
+}
 
 /**
- * Ultra-Premium Animated Background Component
- * Features: Aurora borealis, geometric shapes, gradient mesh, light rays, particles
+ * Fondo cósmico animado optimizado:
+ * - Memoizado con semillas deterministas (cero saltos al re-renderizar / tipear).
+ * - Respeta `prefers-reduced-motion`.
+ * - Menos capas blur para mantener 60fps en móvil y desktop.
  */
 export default function SpectacularBackground() {
-    return (
-        <div className="absolute inset-0 -z-10 overflow-hidden bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900">
-            {/* Layer 1: Animated Gradient Mesh */}
-            <div className="absolute inset-0">
-                <motion.div
-                    className="absolute -top-1/2 -left-1/2 w-full h-full bg-gradient-to-br from-cyan-500/30 via-transparent to-transparent rounded-full blur-3xl"
-                    animate={{
-                        x: [0, 200, 0],
-                        y: [0, 100, 0],
-                        scale: [1, 1.5, 1],
-                        rotate: [0, 90, 0],
-                    }}
-                    transition={{ duration: 25, repeat: Infinity, ease: "easeInOut" }}
-                />
-                <motion.div
-                    className="absolute -bottom-1/2 -right-1/2 w-full h-full bg-gradient-to-tl from-fuchsia-500/30 via-transparent to-transparent rounded-full blur-3xl"
-                    animate={{
-                        x: [0, -200, 0],
-                        y: [0, -100, 0],
-                        scale: [1, 1.4, 1],
-                        rotate: [0, -90, 0],
-                    }}
-                    transition={{ duration: 30, repeat: Infinity, ease: "easeInOut", delay: 2 }}
-                />
-                <motion.div
-                    className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-3/4 h-3/4 bg-gradient-to-r from-violet-500/20 via-pink-500/20 to-cyan-500/20 rounded-full blur-3xl"
-                    animate={{
-                        scale: [1, 1.3, 1],
-                        rotate: [0, 180, 360],
-                    }}
-                    transition={{ duration: 40, repeat: Infinity, ease: "linear" }}
-                />
-            </div>
+  const reducedMotion = useReducedMotion();
 
-            {/* Layer 2: Aurora Borealis Effect */}
-            <div className="absolute inset-0">
-                {[...Array(5)].map((_, i) => (
-                    <motion.div
-                        key={`aurora-${i}`}
-                        className="absolute h-1 w-full"
-                        style={{
-                            top: `${20 + i * 15}%`,
-                            background: `linear-gradient(90deg, 
-                                transparent 0%, 
-                                rgba(6, 182, 212, ${0.3 + i * 0.1}) 25%, 
-                                rgba(217, 70, 239, ${0.3 + i * 0.1}) 50%, 
-                                rgba(139, 92, 246, ${0.3 + i * 0.1}) 75%, 
-                                transparent 100%)`,
-                            filter: 'blur(20px)',
-                        }}
-                        animate={{
-                            x: ['-100%', '100%'],
-                            opacity: [0, 1, 1, 0],
-                        }}
-                        transition={{
-                            duration: 15 + i * 3,
-                            repeat: Infinity,
-                            delay: i * 2,
-                            ease: "easeInOut",
-                        }}
-                    />
-                ))}
-            </div>
+  const shapes = useMemo(
+    () =>
+      Array.from({ length: 8 }, (_, i) => {
+        const types = ['square', 'circle', 'triangle'] as const;
+        return {
+          id: i,
+          shape: types[i % 3],
+          size: 48 + seededRand(i + 1) * 72,
+          left: seededRand(i + 11) * 92,
+          top: seededRand(i + 21) * 92,
+          driftX: seededRand(i + 31) * 40 - 20,
+          duration: 22 + seededRand(i + 41) * 12,
+          delay: seededRand(i + 51) * 4,
+        };
+      }),
+    []
+  );
 
-            {/* Layer 3: Floating Geometric Shapes */}
-            <div className="absolute inset-0">
-                {[...Array(12)].map((_, i) => {
-                    const shapes = ['square', 'circle', 'triangle'];
-                    const shape = shapes[i % 3];
-                    const size = 40 + Math.random() * 80;
+  const particles = useMemo(
+    () =>
+      Array.from({ length: 24 }, (_, i) => ({
+        id: i,
+        left: seededRand(i + 101) * 100,
+        top: seededRand(i + 121) * 100,
+        size: 2 + seededRand(i + 141) * 3,
+        color:
+          i % 3 === 0
+            ? 'var(--color-primary-400)'
+            : i % 3 === 1
+              ? 'var(--color-secondary-400)'
+              : 'var(--color-accent-400)',
+        driftY: -40 - seededRand(i + 161) * 60,
+        duration: 6 + seededRand(i + 181) * 5,
+        delay: seededRand(i + 201) * 4,
+      })),
+    []
+  );
 
-                    return (
-                        <motion.div
-                            key={`shape-${i}`}
-                            className={`absolute ${shape === 'circle' ? 'rounded-full' :
-                                    shape === 'square' ? 'rounded-lg' : ''
-                                }`}
-                            style={{
-                                left: `${Math.random() * 100}%`,
-                                top: `${Math.random() * 100}%`,
-                                width: size,
-                                height: size,
-                                background: `linear-gradient(135deg, 
-                                    rgba(6, 182, 212, 0.1), 
-                                    rgba(217, 70, 239, 0.1))`,
-                                border: '1px solid rgba(255, 255, 255, 0.1)',
-                                backdropFilter: 'blur(10px)',
-                                ...(shape === 'triangle' && {
-                                    clipPath: 'polygon(50% 0%, 0% 100%, 100% 100%)',
-                                }),
-                            }}
-                            animate={{
-                                y: [0, -100, 0],
-                                x: [0, Math.random() * 50 - 25, 0],
-                                rotate: [0, 360],
-                                scale: [1, 1.2, 1],
-                            }}
-                            transition={{
-                                duration: 20 + Math.random() * 15,
-                                repeat: Infinity,
-                                delay: Math.random() * 5,
-                                ease: "easeInOut",
-                            }}
-                        />
-                    );
-                })}
-            </div>
+  return (
+    <div className="fixed inset-0 -z-10 overflow-hidden bg-background pointer-events-none">
+      {/* Capa base gradiente */}
+      <div className="absolute inset-0 bg-gradient-to-br from-primary-500/10 via-background to-secondary-500/10 dark:from-slate-950 dark:via-accent-950/50 dark:to-slate-950" />
 
-            {/* Layer 4: Light Rays */}
-            <div className="absolute inset-0">
-                {[...Array(8)].map((_, i) => (
-                    <motion.div
-                        key={`ray-${i}`}
-                        className="absolute top-0 w-1 h-full origin-top"
-                        style={{
-                            left: `${i * 12.5}%`,
-                            background: `linear-gradient(180deg, 
-                                rgba(255, 255, 255, 0.1) 0%, 
-                                transparent 50%)`,
-                            transform: `rotate(${i * 5}deg)`,
-                        }}
-                        animate={{
-                            opacity: [0.1, 0.3, 0.1],
-                            scaleY: [1, 1.2, 1],
-                        }}
-                        transition={{
-                            duration: 8 + i,
-                            repeat: Infinity,
-                            delay: i * 0.5,
-                        }}
-                    />
-                ))}
-            </div>
+      {/* Mesh de color animado */}
+      <motion.div
+        className="absolute -top-1/3 -left-1/4 w-[70vw] h-[70vw] max-w-[760px] max-h-[760px] rounded-full blur-3xl bg-primary-500/20"
+        animate={
+          reducedMotion
+            ? undefined
+            : { x: [0, 80, 0], y: [0, 50, 0], scale: [1, 1.15, 1] }
+        }
+        transition={{ duration: 24, repeat: Infinity, ease: 'easeInOut' }}
+      />
+      <motion.div
+        className="absolute -bottom-1/3 -right-1/4 w-[65vw] h-[65vw] max-w-[720px] max-h-[720px] rounded-full blur-3xl bg-secondary-500/20"
+        animate={
+          reducedMotion
+            ? undefined
+            : { x: [0, -70, 0], y: [0, -40, 0], scale: [1, 1.2, 1] }
+        }
+        transition={{ duration: 28, repeat: Infinity, ease: 'easeInOut', delay: 2 }}
+      />
 
-            {/* Layer 5: Glowing Particles */}
-            <div className="absolute inset-0">
-                {[...Array(40)].map((_, i) => (
-                    <motion.div
-                        key={`particle-${i}`}
-                        className="absolute rounded-full"
-                        style={{
-                            left: `${Math.random() * 100}%`,
-                            top: `${Math.random() * 100}%`,
-                            width: 2 + Math.random() * 4,
-                            height: 2 + Math.random() * 4,
-                            background: i % 3 === 0 ? '#06b6d4' : i % 3 === 1 ? '#d946ef' : '#8b5cf6',
-                            boxShadow: `0 0 ${10 + Math.random() * 20}px currentColor`,
-                        }}
-                        animate={{
-                            y: [0, -50 - Math.random() * 100, 0],
-                            x: [0, Math.random() * 40 - 20, 0],
-                            opacity: [0, 1, 0],
-                            scale: [0, 1, 0],
-                        }}
-                        transition={{
-                            duration: 5 + Math.random() * 5,
-                            repeat: Infinity,
-                            delay: Math.random() * 5,
-                            ease: "easeInOut",
-                        }}
-                    />
-                ))}
-            </div>
+      {/* Formas geométricas deterministas */}
+      {shapes.map((s) => (
+        <motion.div
+          key={`shape-${s.id}`}
+          className={`absolute border border-slate-400/15 dark:border-white/10 bg-gradient-to-br from-primary-500/10 to-secondary-500/10 ${
+            s.shape === 'circle' ? 'rounded-full' : s.shape === 'square' ? 'rounded-xl' : ''
+          }`}
+          style={{
+            left: `${s.left}%`,
+            top: `${s.top}%`,
+            width: s.size,
+            height: s.size,
+            ...(s.shape === 'triangle'
+              ? { clipPath: 'polygon(50% 0%, 0% 100%, 100% 100%)' }
+              : {}),
+          }}
+          animate={
+            reducedMotion
+              ? undefined
+              : {
+                  y: [0, -45, 0],
+                  x: [0, s.driftX, 0],
+                  rotate: [0, 180, 360],
+                }
+          }
+          transition={{
+            duration: s.duration,
+            repeat: Infinity,
+            delay: s.delay,
+            ease: 'easeInOut',
+          }}
+        />
+      ))}
 
-            {/* Layer 6: Grid Overlay */}
-            <div
-                className="absolute inset-0 opacity-10"
-                style={{
-                    backgroundImage: `
-                        linear-gradient(rgba(6, 182, 212, 0.1) 1px, transparent 1px),
-                        linear-gradient(90deg, rgba(6, 182, 212, 0.1) 1px, transparent 1px)
-                    `,
-                    backgroundSize: '50px 50px',
-                }}
-            />
+      {/* Partículas deterministas */}
+      {particles.map((p) => (
+        <motion.div
+          key={`particle-${p.id}`}
+          className="absolute rounded-full"
+          style={{
+            left: `${p.left}%`,
+            top: `${p.top}%`,
+            width: p.size,
+            height: p.size,
+            backgroundColor: p.color,
+            boxShadow: `0 0 12px ${p.color}`,
+          }}
+          animate={
+            reducedMotion
+              ? { opacity: 0.45 }
+              : { y: [0, p.driftY, 0], opacity: [0.15, 0.9, 0.15] }
+          }
+          transition={{
+            duration: p.duration,
+            repeat: Infinity,
+            delay: p.delay,
+            ease: 'easeInOut',
+          }}
+        />
+      ))}
 
-            {/* Layer 7: Scanline Effect */}
-            <motion.div
-                className="absolute inset-0 pointer-events-none"
-                style={{
-                    background: 'linear-gradient(180deg, transparent 0%, rgba(255,255,255,0.03) 50%, transparent 100%)',
-                    backgroundSize: '100% 4px',
-                }}
-                animate={{
-                    backgroundPosition: ['0% 0%', '0% 100%'],
-                }}
-                transition={{
-                    duration: 3,
-                    repeat: Infinity,
-                    ease: "linear",
-                }}
-            />
-        </div>
-    );
+      {/* Rejilla sutil */}
+      <div
+        className="absolute inset-0 opacity-[0.06] dark:opacity-[0.08]"
+        style={{
+          backgroundImage:
+            'linear-gradient(currentColor 1px, transparent 1px), linear-gradient(90deg, currentColor 1px, transparent 1px)',
+          backgroundSize: '48px 48px',
+        }}
+      />
+    </div>
+  );
 }

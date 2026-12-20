@@ -3,27 +3,69 @@
  * Motor de síntesis de audio (Zero Assets) y Vibraciones Hhápticas.
  */
 
+interface WindowWithWebkitAudio extends Window {
+  webkitAudioContext?: typeof AudioContext;
+}
+
+const SOUND_MUTED_KEY = 'sound_muted';
+
 class UXFeedbackService {
   private audioCtx: AudioContext | null = null;
 
   /**
+   * Consulta si los efectos de sonido están silenciados por el usuario.
+   */
+  isMuted(): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem(SOUND_MUTED_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Guarda la preferencia de silencio en localStorage.
+   */
+  setMuted(muted: boolean) {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(SOUND_MUTED_KEY, muted ? 'true' : 'false');
+    } catch {
+      // Ignorar errores de almacenamiento
+    }
+  }
+
+  /**
    * Inicializa el contexto de audio. Debe llamarse tras una interacción del usuario.
    */
-  private initAudio() {
+  private initAudio(passive = false) {
     if (!this.audioCtx) {
-      this.audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      if (passive && typeof navigator !== 'undefined') {
+        if (navigator.userActivation && !navigator.userActivation.hasBeenActive) {
+          return;
+        }
+      }
+      const win = window as WindowWithWebkitAudio;
+      const AudioCtx = window.AudioContext || win.webkitAudioContext;
+      if (!AudioCtx) return;
+      this.audioCtx = new AudioCtx();
     }
     if (this.audioCtx.state === 'suspended') {
-      this.audioCtx.resume();
+      void this.audioCtx.resume();
     }
   }
 
   /**
    * Genera un sonido sutil programáticamente (Sine wave synth).
    */
-  playSound(type: 'click' | 'success' | 'pop' | 'undo' | 'error') {
+  playSound(
+    type: 'click' | 'success' | 'pop' | 'undo' | 'error',
+    options?: { passive?: boolean }
+  ) {
+    if (this.isMuted()) return;
     try {
-      this.initAudio();
+      this.initAudio(options?.passive ?? false);
       if (!this.audioCtx) return;
 
       const osc = this.audioCtx.createOscillator();

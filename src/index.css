@@ -1,160 +1,274 @@
 @import "tailwindcss";
 
-:root[data-theme='space'], :root {
-  --color-background: #030712;
-  --color-surface: #0f172a;
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   Paletas Dinámicas (space | ocean | sunset) x Modo (dark | light)
+   ========================================================================== */
+
+:root,
+:root[data-theme='space'] {
+  --color-background: #f8fafc;
+  --color-surface: #ffffff;
+  --color-primary-50: #ecfeff;
+  --color-primary-100: #cffafe;
+  --color-primary-200: #a5f3fc;
+  --color-primary-300: #67e8f9;
+  --color-primary-400: #22d3ee;
   --color-primary-500: #06b6d4;
   --color-primary-600: #0891b2;
+  --color-primary-700: #0e7490;
+  --color-primary-800: #155e75;
+  --color-primary-900: #164e63;
+  --color-primary-950: #083344;
+  --color-primary-glow: #22d3ee;
+
+  --color-secondary-50: #fdf4ff;
+  --color-secondary-100: #fae8ff;
+  --color-secondary-200: #f5d0fe;
+  --color-secondary-300: #f0abfc;
+  --color-secondary-400: #e879f9;
   --color-secondary-500: #d946ef;
   --color-secondary-600: #c026d3;
+  --color-secondary-700: #a21caf;
+  --color-secondary-800: #86198f;
+  --color-secondary-900: #701a75;
+  --color-secondary-950: #4a044e;
+  --color-secondary-glow: #e879f9;
+
+  --color-accent-50: #f5f3ff;
+  --color-accent-100: #ede9fe;
+  --color-accent-200: #ddd6fe;
+  --color-accent-300: #c4b5fd;
+  --color-accent-400: #a78bfa;
   --color-accent-500: #8b5cf6;
-  --color-glow: rgba(6, 182, 212, 0.4);
+  --color-accent-600: #7c3aed;
+  --color-accent-700: #6d28d9;
+  --color-accent-800: #5b21b6;
+  --color-accent-900: #4c1d95;
+  --color-accent-950: #2e1065;
+  --color-accent-glow: #a78bfa;
+}
+
+:root.dark,
+:root.dark[data-theme='space'] {
+  --color-background: #030712;
+  --color-surface: #0f172a;
 }
 
 :root[data-theme='ocean'] {
-  --color-background: #001219;
-  --color-surface: #001f2d;
+  --color-background: #f0fdfa;
+  --color-surface: #ffffff;
+  --color-primary-50: #f0fdfa;
+  --color-primary-100: #ccfbf1;
+  --color-primary-200: #99f6e4;
+  --color-primary-300: #5eead4;
+  --color-primary-400: #2dd4bf;
   --color-primary-500: #0a9396;
   --color-primary-600: #005f73;
-  --color-secondary-500: #94d2bd;
-  --color-secondary-600: #52b788;
-  --color-accent-500: #e9d8a6;
-  --color-glow: rgba(10, 147, 150, 0.4);
+  --color-primary-700: #0f766e;
+  --color-primary-800: #115e59;
+  --color-primary-900: #134e4a;
+  --color-primary-950: #042f2e;
+  --color-primary-glow: #2dd4bf;
+
+  --color-secondary-50: #ecfdf5;
+  --color-secondary-100: #d1fae5;
+  --color-secondary-200: #a7f3d0;
+  --color-secondary-300: #94d2bd;
+  --color-secondary-400: #34d399;
+  --color-secondary-500: #10b981;
+  --color-secondary-600: #059669;
+  --color-secondary-700: #047857;
+  --color-secondary-800: #065f46;
+  --color-secondary-900: #064e3b;
+  --color-secondary-950: #022c22;
+  --color-secondary-glow: #94d2bd;
+
+  --color-accent-50: #fffbeb;
+  --color-accent-100: #fef3c7;
+  --color-accent-200: #fde68a;
+  --color-accent-300: #e9d8a6;
+  --color-accent-400: #fbbf24;
+  --color-accent-500: #f59e0b;
+  --color-accent-600: #d97706;
+  --color-accent-700: #b45309;
+  --color-accent-800: #92400e;
+  --color-accent-900: #78350f;
+  --color-accent-950: #451a03;
+  --color-accent-glow: #e9d8a6;
+}
+
+:root.dark[data-theme='ocean'] {
+  --color-background: #001219;
+  --color-surface: #001f2d;
 }
 
 :root[data-theme='sunset'] {
+  --color-background: #fff1f2;
+  --color-surface: #ffffff;
+  --color-primary-50: #fff1f2;
+  --color-primary-100: #ffe4e6;
+  --color-primary-200: #fecdd3;
+  --color-primary-300: #fda4af;
+  --color-primary-400: #fb7185;
+  --color-primary-500: #f43f5e;
+  --color-primary-600: #e11d48;
+  --color-primary-700: #be123c;
+  --color-primary-800: #9f1239;
+  --color-primary-900: #881337;
+  --color-primary-950: #4c0519;
+  --color-primary-glow: #fb7185;
+
+  --color-secondary-50: #fdf2f8;
+  --color-secondary-100: #fce7f3;
+  --color-secondary-200: #fbcfe8;
+  --color-secondary-300: #f9a8d4;
+  --color-secondary-400: #f472b6;
+  --color-secondary-500: #ec4899;
+  --color-secondary-600: #db2777;
+  --color-secondary-700: #be185d;
+  --color-secondary-800: #9d174d;
+  --color-secondary-900: #831843;
+  --color-secondary-950: #500724;
+  --color-secondary-glow: #f472b6;
+
+  --color-accent-50: #fffbeb;
+  --color-accent-100: #fef3c7;
+  --color-accent-200: #fde68a;
+  --color-accent-300: #fcd34d;
+  --color-accent-400: #fbbf24;
+  --color-accent-500: #f59e0b;
+  --color-accent-600: #d97706;
+  --color-accent-700: #b45309;
+  --color-accent-800: #92400e;
+  --color-accent-900: #78350f;
+  --color-accent-950: #451a03;
+  --color-accent-glow: #fbbf24;
+}
+
+:root.dark[data-theme='sunset'] {
   --color-background: #1a0624;
   --color-surface: #2b0b3d;
-  --color-primary-500: #fb7185;
-  --color-primary-600: #f43f5e;
-  --color-secondary-500: #f472b6;
-  --color-secondary-600: #db2777;
-  --color-accent-500: #fbbf24;
-  --color-glow: rgba(251, 113, 133, 0.4);
 }
 
 @theme {
-  /* Colors - Mapping to CSS Variables */
   --color-background: var(--color-background);
   --color-surface: var(--color-surface);
 
+  --color-primary: var(--color-primary-500);
+  --color-primary-50: var(--color-primary-50);
+  --color-primary-100: var(--color-primary-100);
+  --color-primary-200: var(--color-primary-200);
+  --color-primary-300: var(--color-primary-300);
+  --color-primary-400: var(--color-primary-400);
   --color-primary-500: var(--color-primary-500);
   --color-primary-600: var(--color-primary-600);
-  --color-primary: var(--color-primary-500);
-  
+  --color-primary-700: var(--color-primary-700);
+  --color-primary-800: var(--color-primary-800);
+  --color-primary-900: var(--color-primary-900);
+  --color-primary-950: var(--color-primary-950);
+  --color-primary-glow: var(--color-primary-glow);
+
+  --color-secondary: var(--color-secondary-500);
+  --color-secondary-50: var(--color-secondary-50);
+  --color-secondary-100: var(--color-secondary-100);
+  --color-secondary-200: var(--color-secondary-200);
+  --color-secondary-300: var(--color-secondary-300);
+  --color-secondary-400: var(--color-secondary-400);
   --color-secondary-500: var(--color-secondary-500);
   --color-secondary-600: var(--color-secondary-600);
-  --color-secondary: var(--color-secondary-500);
+  --color-secondary-700: var(--color-secondary-700);
+  --color-secondary-800: var(--color-secondary-800);
+  --color-secondary-900: var(--color-secondary-900);
+  --color-secondary-950: var(--color-secondary-950);
+  --color-secondary-glow: var(--color-secondary-glow);
 
-  --color-accent-500: var(--color-accent-500);
   --color-accent: var(--color-accent-500);
+  --color-accent-50: var(--color-accent-50);
+  --color-accent-100: var(--color-accent-100);
+  --color-accent-200: var(--color-accent-200);
+  --color-accent-300: var(--color-accent-300);
+  --color-accent-400: var(--color-accent-400);
+  --color-accent-500: var(--color-accent-500);
+  --color-accent-600: var(--color-accent-600);
+  --color-accent-700: var(--color-accent-700);
+  --color-accent-800: var(--color-accent-800);
+  --color-accent-900: var(--color-accent-900);
+  --color-accent-950: var(--color-accent-950);
+  --color-accent-glow: var(--color-accent-glow);
 
-  /* Fonts */
   --font-display: 'Outfit', sans-serif;
   --font-sans: 'Inter', sans-serif;
 
-  /* Shadows */
-  --shadow-neon-blue: 0 0 10px var(--color-primary-500), 0 0 30px var(--color-primary-600);
-  --shadow-neon-pink: 0 0 10px var(--color-secondary-500), 0 0 30px var(--color-secondary-600);
-  --shadow-glass: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
-  --shadow-glass-sm: 0 4px 16px 0 rgba(0, 0, 0, 0.2);
-
-  /* Animations */
-  --animate-pulse-slow: pulse 4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-  --animate-float: float 6s ease-in-out infinite;
-  --animate-glow: glow 2s ease-in-out infinite alternate;
-
-  @keyframes float {
-    0%, 100% { transform: translateY(0); }
-    50% { transform: translateY(-20px); }
-  }
-  @keyframes glow {
-    from { box-shadow: 0 0 10px -10px var(--color-primary-400); }
-    to { box-shadow: 0 0 20px 5px var(--color-primary-400); }
-  }
+  --shadow-neon-blue: 0 0 12px color-mix(in srgb, var(--color-primary-500) 60%, transparent), 0 0 32px color-mix(in srgb, var(--color-primary-600) 40%, transparent);
+  --shadow-neon-pink: 0 0 12px color-mix(in srgb, var(--color-secondary-500) 60%, transparent), 0 0 32px color-mix(in srgb, var(--color-secondary-600) 40%, transparent);
 }
 
 @layer base {
   body {
     background-color: var(--color-background);
-    @apply text-slate-300 antialiased selection:bg-primary-500 selection:text-white overflow-x-hidden;
+    @apply text-slate-800 dark:text-slate-200 antialiased selection:bg-primary-500 selection:text-white overflow-x-hidden transition-colors duration-300;
     background-image:
-      radial-gradient(circle at 50% 0%, rgba(6, 182, 212, 0.15) 0%, transparent 50%),
-      radial-gradient(circle at 0% 50%, rgba(217, 70, 239, 0.1) 0%, transparent 40%);
+      radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--color-primary-500) 14%, transparent) 0%, transparent 50%),
+      radial-gradient(circle at 0% 50%, color-mix(in srgb, var(--color-secondary-500) 10%, transparent) 0%, transparent 45%);
     background-attachment: fixed;
   }
 
-  h1,
-  h2,
-  h3,
-  h4,
-  h5,
-  h6 {
-    @apply font-display text-white tracking-tight;
+  h1, h2, h3, h4, h5, h6 {
+    @apply font-display tracking-tight;
   }
 }
 
 @layer components {
-
-  /* Cosmic Glass Panel */
   .glass-panel {
-    @apply bg-surface/40 backdrop-blur-xl border border-white/10 rounded-2xl shadow-2xl;
-    box-shadow: 0 4px 30px rgba(0, 0, 0, 0.1);
+    @apply bg-white/85 dark:bg-surface/70 backdrop-blur-xl border border-slate-200/80 dark:border-white/10 rounded-2xl shadow-xl dark:shadow-2xl transition-colors duration-300;
   }
 
-  /* Input Fields - Cosmic Style */
   .input-field {
-    @apply w-full px-4 py-3 bg-surface/50 backdrop-blur-md border border-white/10 rounded-xl;
-    @apply text-white placeholder-slate-500 font-medium;
+    @apply w-full px-4 py-3 bg-white dark:bg-surface/60 backdrop-blur-md border border-slate-300 dark:border-white/10 rounded-xl;
+    @apply text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-medium;
     @apply focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20;
-    @apply transition-all duration-300 shadow-inner;
+    @apply transition-all duration-200 shadow-inner;
   }
 
-  .input-field:focus {
-    @apply bg-surface/80 shadow-lg shadow-primary-500/10 scale-[1.01];
-  }
-
-  /* Primary Button - Neon Glow */
   .btn-primary {
     @apply px-6 py-3 bg-gradient-to-r from-primary-600 to-secondary-600 rounded-xl;
     @apply text-white font-bold tracking-wide shadow-lg shadow-primary-500/20;
-    @apply hover:shadow-neon-blue hover:scale-105 hover:from-primary-500 hover:to-secondary-500 transition-all duration-300;
-    @apply disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none;
+    @apply hover:shadow-neon-blue hover:scale-[1.02] hover:from-primary-500 hover:to-secondary-500 active:scale-[0.98] transition-all duration-200;
+    @apply disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none disabled:hover:scale-100;
     @apply relative overflow-hidden;
   }
 
-  /* Efecto de brillo en botón */
-  .btn-primary::after {
-    content: '';
-    @apply absolute inset-0 bg-white/20 translate-x-[-100%] skew-x-12 transition-transform duration-500;
-  }
-
-  .btn-primary:hover::after {
-    @apply translate-x-[100%];
-  }
-
-  /* Secondary Button - Ghost Glass */
   .btn-secondary {
-    @apply px-6 py-3 bg-white/5 border border-white/10 rounded-xl;
-    @apply text-slate-200 font-semibold shadow-md backdrop-blur-sm;
-    @apply hover:bg-white/10 hover:border-white/20 hover:text-white hover:shadow-lg transition-all duration-300;
+    @apply px-6 py-3 bg-slate-100 dark:bg-white/5 border border-slate-300 dark:border-white/10 rounded-xl;
+    @apply text-slate-700 dark:text-slate-200 font-semibold shadow-sm backdrop-blur-sm;
+    @apply hover:bg-slate-200 dark:hover:bg-white/10 hover:border-slate-400 dark:hover:border-white/20 transition-all duration-200;
   }
 }
 
-/* Scrollbar Styling - Deep Space */
+/* Scrollbar */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background-color: var(--color-background);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  @apply bg-slate-700 rounded-full border-2 border-background;
+  @apply bg-slate-300 dark:bg-slate-700 rounded-full;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  @apply bg-primary-600;
+  @apply bg-primary-500;
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }

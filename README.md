@@ -1,116 +1,56 @@
-# 🌟 FamilIAgenda
+# FamilIAgenda v2
 
-**Organización Familiar Inteligente Potenciada por IA**
+**Organización familiar inteligente potenciada por IA — 100% TypeScript en Vercel + Supabase.**
 
-FamilIAgenda es una aplicación web moderna diseñada para transformar la gestión del hogar. Combina un calendario compartido robusto, asignación de tareas, chat en tiempo real y métricas de productividad, todo potenciado por Inteligencia Artificial para automatizar la creación de eventos.
+## Stack Tecnológico
 
-![FamilIAgenda Dashboard](public/pwa-512x512.png)
+- **Frontend:** React 19 + TypeScript (strict) + Vite 7 + Tailwind CSS v4 + Framer Motion + PWA
+- **Estado y Sincronización:** TanStack Query + Supabase Realtime
+- **Calendario y Kanban:** FullCalendar v6 + `@dnd-kit/core` (drag & drop táctil, mouse y teclado)
+- **Métricas y Reportes:** Recharts + jsPDF / jspdf-autotable
+- **Backend Serverless:** Hono + Zod (contratos compartidos en `src/shared/schemas.ts`) desplegado en Vercel Functions (`/api/index.ts`)
+- **Base de Datos y Auth:** Supabase (Auth + PostgreSQL + RLS estricto + Realtime)
+- **IA (*Aura*):** Vercel AI SDK con Structured Outputs (Groq `llama-3.3-70b-versatile` o Google Gemini `gemini-2.0-flash`)
+- **Testing:** Vitest + Testing Library
 
-## 🚀 Características Principales
+## Configuración Inicial
 
-### 📅 Calendario Inteligente
-- **Creación con IA**: Describe tu evento en lenguaje natural ("Cena con los abuelos el viernes a las 8") y la IA lo agendará por ti.
-- **Recurrencia Avanzada**: Configura eventos que se repiten (diario, semanal, mensual, anual) con control total sobre días y finalización.
-- **Categorización Visual**: 6 categorías (Trabajo, Personal, Familia, Salud, Ocio, Escuela) con colores distintivos.
+### 1. Supabase
+1. Crea un proyecto en [Supabase](https://supabase.com).
+2. Abre el **SQL Editor** y ejecuta el contenido completo de [`supabase/schema.sql`](supabase/schema.sql).
+3. Copia tus claves desde **Settings → API** (`Project URL`, `anon public`, `service_role`).
 
-### 👥 Gestión Familiar
-- **Asignación de Tareas**: Asigna responsabilidades a miembros específicos de la familia.
-- **Colores Personalizados**: Cada miembro elige su propio color para identificar sus tareas de un vistazo.
-- **Perfiles de Usuario**: Gestión de avatares y preferencias personales.
+### 2. Variables de Entorno
+Copia `.env.example` a `.env` y completa:
+- `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` (cliente)
+- `SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY` (solo servidor — **nunca** con prefijo `VITE_`)
+- `GROQ_API_KEY` o `GEMINI_API_KEY` (para habilitar *Aura*)
+- Opcional: `VITE_VAPID_PUBLIC_KEY` (Web Push)
 
-### 📊 Dashboard de Métricas
-- **Análisis de Productividad**: Visualiza tareas completadas vs. pendientes.
-- **Distribución de Carga**: Gráficos para ver quién hace qué y equilibrar las responsabilidades.
-- **Histórico**: Filtra estadísticas por semana, mes o histórico completo.
-
-### 💬 Comunicación
-- **Chat Familiar**: Sala de chat integrada en tiempo real para coordinación rápida.
-- **Notificaciones**: Alertas sobre nuevos eventos y asignaciones.
-
-## 🛠️ Stack Tecnológico
-
-### Frontend
-- **Framework**: React 18 + TypeScript
-- **Build Tool**: Vite
-- **Estilos**: Tailwind CSS + Framer Motion (Animaciones)
-- **Iconos**: Lucide React
-- **Estado**: Context API
-
-### Backend
-- **Framework**: FastAPI (Python 3.10+)
-- **ORM**: SQLModel (SQLAlchemy + Pydantic)
-- **Base de Datos**: PostgreSQL (Supabase) / SQLite (Dev)
-- **IA**: Groq API / Google Gemini
-- **Testing**: Pytest
-
-## 📦 Instalación y Configuración
-
-### Prerrequisitos
-- Node.js 18+
-- Python 3.10+
-- PostgreSQL (opcional, usa SQLite por defecto)
-
-### 1. Backend (API)
-
+### 3. Desarrollo Local
 ```bash
-cd app
-# Crear entorno virtual
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-
-# Instalar dependencias
-pip install -r ../requirements.txt
-
-# Configurar variables de entorno
-cp .env.example .env
-# Editar .env con tus claves API (Groq, Supabase, etc.)
-
-# Iniciar servidor
-python -m uvicorn main:app --reload
-```
-
-### 2. Frontend (Cliente)
-
-```bash
-# En la raíz del proyecto
 npm install
-
-# Iniciar servidor de desarrollo
-npm run dev
+npm run dev:all   # Levanta Vite (:5173) y API Hono (:3001) en paralelo
 ```
 
-## 🧪 Testing
+### 4. Despliegue en Vercel
+1. Importa el repositorio en Vercel (detecta Vite + `api/index.ts` automáticamente).
+2. Configura las variables de entorno en Vercel (incluyendo `SUPABASE_SERVICE_ROLE_KEY`).
+3. Despliega. No se requiere Render ni ningún servidor adicional.
 
-El proyecto incluye una suite completa de pruebas unitarias y de integración.
+## Documentación
+
+- [Arquitectura v2](docs/ARCHITECTURE.md)
+- [Guía de Despliegue (Supabase + Vercel)](docs/DEPLOYMENT.md)
+
+## Scripts Útiles
 
 ```bash
-# Ejecutar todas las pruebas
-python -m pytest testing/
-
-# Ejecutar con cobertura
-python -m pytest --cov=app testing/
+npm run typecheck   # Verificación estricta TypeScript (src + server + api)
+npm test            # Tests frontend y API Hono con Vitest
+npm run build       # Typecheck + build de producción en dist/
 ```
 
-## 🚀 Despliegue
+## Licencia
 
-### Backend (Render)
-1. Conectar repositorio a Render.
-2. Configurar como Web Service.
-3. Build Command: `pip install -r requirements.txt`
-4. Start Command: `python -m uvicorn app.main:app --host 0.0.0.0 --port 10000`
-5. Agregar variables de entorno.
-
-### Frontend (Vercel)
-1. Importar proyecto en Vercel.
-2. Framework Preset: Vite.
-3. Build Command: `npm run build`
-4. Output Directory: `dist`
-5. Configurar `VITE_API_URL` apuntando al backend en Render.
-
-## 📄 Licencia
-
-Este proyecto está bajo la Licencia MIT.
-
----
-
-**Desarrollado con ❤️ para familias organizadas.**
+MIT

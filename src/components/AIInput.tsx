@@ -1,15 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Send, Sparkles, X, Loader2 } from 'lucide-react';
-import { calendarService, taskService } from '../services/api';
-import { AIEventProposal } from '../types';
+import { aiService, extractApiError } from '../services/api';
+import { useCreateEvent, useDeleteEvent, useUpdateEvent } from '../hooks/useFamilyData';
 import { UXFeedback } from '../lib/UXInteractions';
-import { AuraActionCard, AuraAction } from './AuraActionCard';
+import { AuraActionCard, type AuraAction } from './AuraActionCard';
 
 interface AIInputProps {
-  onEventCreated: () => void;
+  onEventCreated?: () => void;
+  externalPrompt?: { text: string; nonce: number } | null;
 }
 
-export const AIInput: React.FC<AIInputProps> = ({ onEventCreated }) => {
+export const AIInput: React.FC<AIInputProps> = ({ onEventCreated, externalPrompt }) => {
   const [text, setText] = useState('');
   const [loading, setLoading] = useState(false);
   const [action, setAction] = useState<AuraAction | null>(null);
@@ -17,167 +18,186 @@ export const AIInput: React.FC<AIInputProps> = ({ onEventCreated }) => {
   const [streamingText, setStreamingText] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
 
-  // 1. Enviar el texto a la IA (Streaming)
-  const handleInterpret = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!text.trim()) return;
+  const createEvent = useCreateEvent();
+  const updateEvent = useUpdateEvent();
+  const deleteEvent = useDeleteEvent();
 
+  const runPrompt = useCallback(async (promptText: string) => {
+    const trimmed = promptText.trim();
+    if (!trimmed) return;
+    if (trimmed.length < 3) {
+      setError('Escribe al menos 3 caracteres para Aura.');
+      return;
+    }
+
+    setText(trimmed);
     setLoading(true);
     setError(null);
     setAction(null);
     setStreamingText('');
     setIsStreaming(true);
 
-    try {
-      UXFeedback.playSound('pop');
-      UXFeedback.vibrate('light');
+    UXFeedback.playSound('pop');
+    UXFeedback.vibrate('light');
 
-      await calendarService.interpretEventStream(
-        text,
-        (token) => {
-          setStreamingText(prev => prev + token);
-        },
-        (result: any) => {
-          // El resultado ahora viene con la estructura {action: '...', ...}
-          setAction(result);
-          setIsStreaming(false);
-          setLoading(false);
-          
-          if (result.action === 'QUERY' && result.answer) {
-            setStreamingText(result.answer);
-          }
-        },
-        (errMsg) => {
-          setError(errMsg);
-          setIsStreaming(false);
-          setLoading(false);
+    await aiService.interpretStream(
+      trimmed,
+      (token) => {
+        if (token) setStreamingText(token);
+      },
+      (result) => {
+        setAction(result);
+        setIsStreaming(false);
+        setLoading(false);
+        if (result.action === 'QUERY' && result.answer) {
+          setStreamingText(result.answer);
         }
-      );
-    } catch (err) {
-      console.error(err);
-      setError("No pude conectar con el asistente.");
-      setLoading(false);
-      setIsStreaming(false);
+      },
+      (errMsg) => {
+        setError(errMsg);
+        setIsStreaming(false);
+        setLoading(false);
+      }
+    );
+  }, []);
+
+  useEffect(() => {
+    if (externalPrompt && externalPrompt.text.trim()) {
+      void runPrompt(externalPrompt.text);
     }
+  }, [externalPrompt, runPrompt]);
+
+  const handleInterpret = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runPrompt(text);
   };
 
-  // 2. Ejecutar la acción confirmada
   const handleConfirmAction = async () => {
     if (!action) return;
     setLoading(true);
+    setError(null);
     try {
       UXFeedback.vibrate('medium');
-      
-      switch (action.action) {
-        case 'CREATE':
-          await calendarService.createEvent({
-            title: action.title || 'Nuevo Evento',
-            start_time: action.start_time || new Date().toISOString(),
-            end_time: action.end_time || new Date(Date.now() + 3600000).toISOString(),
-            category: action.category || 'other',
-            description: '',
-            visibility: 'family',
-            visibility_type: 'busy'
-          });
-          break;
-          
-        case 'UPDATE':
-          if (action.id) {
-            await calendarService.updateEvent(action.id, action.changes);
-          }
-          break;
-          
-        case 'DELETE':
-          if (action.id) {
-            await calendarService.deleteEvent(action.id);
-          }
-          break;
-          
-        default:
-          break;
+
+      if (action.action === 'CREATE') {
+        const parsedStart = action.start_time ? new Date(action.start_time) : null;
+        const startDate =
+          parsedStart && !Number.isNaN(parsedStart.getTime())
+            ? parsedStart
+            : new Date(Date.now() + 3_600_000);
+        const parsedEnd = action.end_time ? new Date(action.end_time) : null;
+        const endDate =
+          parsedEnd &&
+          !Number.isNaN(parsedEnd.getTime()) &&
+          parsedEnd.getTime() > startDate.getTime()
+            ? parsedEnd
+            : new Date(startDate.getTime() + 3_600_000);
+
+        await createEvent.mutateAsync({
+          title: action.title || 'Nuevo Evento',
+          start_time: startDate.toISOString(),
+          end_time: endDate.toISOString(),
+          category: action.category || 'family',
+          priority: 'normal',
+          description: '',
+          visibility: 'family',
+          visibility_type: 'busy',
+          is_recurring: false,
+        });
+      } else if (action.action === 'UPDATE') {
+        if (
+          !action.id ||
+          !action.changes ||
+          Object.keys(action.changes).filter(
+            (k) => action.changes?.[k as keyof typeof action.changes] !== undefined
+          ).length === 0
+        ) {
+          setError('Aura no identificó qué evento modificar. Intenta ser más específico.');
+          return;
+        }
+        await updateEvent.mutateAsync({ id: action.id, data: action.changes });
+      } else if (action.action === 'DELETE') {
+        if (!action.id) {
+          setError('Aura no identificó qué evento eliminar. Intenta ser más específico.');
+          return;
+        }
+        await deleteEvent.mutateAsync(action.id);
+      } else {
+        setAction(null);
+        return;
       }
 
       setAction(null);
       setText('');
       setStreamingText('');
       UXFeedback.playSound('success');
-      onEventCreated();
+      onEventCreated?.();
     } catch (err) {
-      setError("No pude completar la acción seleccionada.");
+      setError(extractApiError(err, 'No pude completar la acción seleccionada.'));
     } finally {
       setLoading(false);
     }
   };
 
-  const formatTime = (isoString: string) => {
-    return new Date(isoString).toLocaleString('es-ES', {
-      weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
-    });
-  };
-
-  const getCategoryBadgeStyle = (cat: string) => {
-    const map: Record<string, string> = {
-      work: 'bg-purple-100 text-purple-700 border-purple-200 dark:bg-purple-900/50 dark:text-purple-200 dark:border-purple-800',
-      school: 'bg-indigo-100 text-indigo-700 border-indigo-200 dark:bg-indigo-900/50 dark:text-indigo-200 dark:border-indigo-800',
-      health: 'bg-red-100 text-red-700 border-red-200 dark:bg-red-900/50 dark:text-red-200 dark:border-red-800',
-      leisure: 'bg-green-100 text-green-700 border-green-200 dark:bg-green-900/50 dark:text-green-200 dark:border-green-800',
-      other: 'bg-gray-100 text-gray-700 border-gray-200 dark:bg-slate-700 dark:text-gray-300 dark:border-slate-600'
-    };
-    return map[cat] || map.other;
-  };
-
-  const categoryLabels: Record<string, string> = {
-    work: 'Trabajo', school: 'Escuela', health: 'Salud', leisure: 'Ocio', other: 'Otro'
-  };
-
   return (
-    <div className="flex flex-col h-full">
-      {/* Header del Asistente */}
-      <div className="bg-white dark:bg-slate-800 rounded-2xl p-5 mb-5 border border-primary-100 dark:border-slate-700 shadow-sm relative overflow-hidden group transition-colors">
-        <div className="absolute top-0 right-0 w-20 h-20 bg-primary-50 dark:bg-slate-700 rounded-bl-full -mr-4 -mt-4 transition-transform group-hover:scale-110"></div>
-        <div className="flex items-center gap-2 mb-2 text-primary-800 dark:text-primary-200 font-bold relative z-10">
-          <Sparkles size={20} className="text-primary-600 dark:text-primary-400 animate-pulse" />
-          <span>Asistente Inteligente</span>
+    <div className="flex flex-col">
+      <div className="bg-white dark:bg-slate-800/80 rounded-2xl p-4 mb-4 border border-slate-200 dark:border-white/10 shadow-sm relative overflow-hidden">
+        <div className="flex items-center gap-2 mb-1.5 text-primary-700 dark:text-primary-300 font-bold text-sm">
+          <Sparkles size={18} className="text-primary-500 animate-pulse" />
+          <span>Asistente Aura</span>
         </div>
-        <p className="text-sm text-gray-600 dark:text-gray-300 leading-relaxed relative z-10">
-          Escribe naturalmente: <span className="italic text-primary-600 dark:text-primary-400 font-medium">"Cena romántica mañana a las 9pm"</span>.
+        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+          Escribe en lenguaje natural:{' '}
+          <span className="italic text-primary-600 dark:text-primary-400 font-medium">
+            "Cena familiar mañana a las 21:00"
+          </span>
         </p>
       </div>
 
-      {/* Área de Input / Confirmación */}
-      <div className="flex-1 flex flex-col relative">
+      <div className="relative">
         {!action ? (
-          <form onSubmit={handleInterpret} className="relative flex-1 flex flex-col group">
-            {/* ... textarea y botón existentes ... */}
+          <form onSubmit={handleInterpret} className="relative flex flex-col">
             <textarea
               value={text}
               onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  void runPrompt(text);
+                }
+              }}
               placeholder="¿Qué planeas hacer? Aura puede crear, mover o borrar eventos..."
-              className="w-full h-40 p-5 bg-white dark:bg-slate-800 border-2 border-gray-100 dark:border-slate-700 rounded-2xl focus:border-primary-400 dark:focus:border-primary-500 focus:ring-4 focus:ring-primary-50 dark:focus:ring-primary-900/20 outline-none resize-none text-gray-700 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-500 shadow-sm transition-all duration-300 ease-out"
+              className="w-full h-36 p-4 pr-14 bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-white/10 rounded-2xl focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 outline-none resize-none text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 shadow-sm transition-all"
               disabled={loading}
             />
             {isStreaming && (
-              <div className="absolute inset-0 bg-white/80 dark:bg-slate-800/80 rounded-2xl flex items-center justify-center backdrop-blur-sm z-20">
-                <div className="flex flex-col items-center gap-3">
-                  <Loader2 className="w-8 h-8 text-primary-500 animate-spin" />
-                  <p className="text-sm font-bold text-primary-600 animate-pulse">Aura está pensando...</p>
+              <div className="absolute inset-0 bg-white/85 dark:bg-slate-900/85 rounded-2xl flex items-center justify-center backdrop-blur-sm z-20 p-4 text-center">
+                <div className="flex flex-col items-center gap-2">
+                  <Loader2 className="w-7 h-7 text-primary-500 animate-spin" />
+                  <p className="text-xs font-bold text-primary-600 dark:text-primary-400">
+                    Aura está pensando...
+                  </p>
+                  {streamingText && (
+                    <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 max-w-[220px]">
+                      {streamingText}
+                    </p>
+                  )}
                 </div>
               </div>
             )}
-            <div className="absolute bottom-4 right-4">
-              <button 
-                type="submit" 
-                disabled={loading || !text.trim()}
-                className="bg-primary-600 hover:bg-primary-700 text-white p-3 rounded-xl shadow-lg transition-all active:scale-95"
-              >
-                <Send size={20} />
-              </button>
-            </div>
+            <button
+              type="submit"
+              disabled={loading || !text.trim()}
+              aria-label="Enviar mensaje a Aura"
+              className="absolute bottom-3 right-3 bg-gradient-to-r from-primary-600 to-secondary-600 hover:from-primary-500 hover:to-secondary-500 disabled:opacity-40 text-white p-2.5 rounded-xl shadow-md transition-all active:scale-95"
+            >
+              <Send size={18} />
+            </button>
           </form>
         ) : (
-          <AuraActionCard 
-            action={action} 
-            onConfirm={handleConfirmAction} 
+          <AuraActionCard
+            action={action}
+            onConfirm={handleConfirmAction}
             onCancel={() => {
               setAction(null);
               setStreamingText('');
@@ -187,9 +207,9 @@ export const AIInput: React.FC<AIInputProps> = ({ onEventCreated }) => {
         )}
 
         {error && (
-          <div className="mt-4 p-4 bg-accent-50 dark:bg-red-900/20 border-l-4 border-accent-500 text-accent-700 dark:text-red-300 text-sm rounded-r-lg flex items-center gap-3 animate-in fade-in slide-in-from-bottom-2 shadow-sm">
-            <X className="w-5 h-5 shrink-0 text-accent-500" />
-            <span className="font-medium">{error}</span>
+          <div className="mt-3 p-3 bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-300 text-xs rounded-xl flex items-start gap-2">
+            <X className="w-4 h-4 shrink-0 mt-0.5 cursor-pointer" onClick={() => setError(null)} />
+            <span>{error}</span>
           </div>
         )}
       </div>

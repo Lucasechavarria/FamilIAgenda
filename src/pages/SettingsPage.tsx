@@ -1,145 +1,324 @@
-import { useState, useEffect } from 'react';
-import { Calendar, Check, AlertCircle, ArrowLeft, Users, Plus, LogIn } from 'lucide-react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { authService } from '../services/auth';
+import { useState } from 'react';
+import {
+  ArrowLeft,
+  Users,
+  Plus,
+  LogIn,
+  Copy,
+  Check,
+  Palette,
+  Trophy,
+  ChevronRight,
+  Calendar,
+  RefreshCw,
+  UserMinus,
+  LogOut,
+} from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
+import { queryKeys, useCurrentFamily, useFamilyMembers } from '../hooks/useFamilyData';
+import { extractApiError, familyService } from '../services/api';
+import SpectacularBackground from '../components/SpectacularBackground';
 
 export default function SettingsPage() {
-    const navigate = useNavigate();
-    const { user } = useAuth();
-    const [searchParams] = useSearchParams();
-    const [googleStatus, setGoogleStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { user, refreshUser } = useAuth();
+  const { data: family } = useCurrentFamily(Boolean(user?.family_id));
+  const { data: members = [] } = useFamilyMembers(Boolean(user?.family_id));
+  const [copied, setCopied] = useState(false);
+  const [isRegenerating, setIsRegenerating] = useState(false);
+  const [removingUserId, setRemovingUserId] = useState<string | null>(null);
+  const [isLeaving, setIsLeaving] = useState(false);
 
-    useEffect(() => {
-        const authStatus = searchParams.get('google_auth');
-        if (authStatus === 'success') {
-            setGoogleStatus('success');
-            // Limpiar URL
-            window.history.replaceState({}, '', '/settings');
-        }
-    }, [searchParams]);
+  const inviteCode = family?.invitation_code ?? user?.family_invitation_code ?? '';
+  const isAdmin =
+    user?.family_role === 'admin' || members.find((m) => m.id === user?.id)?.role === 'admin';
 
-    const handleGoogleConnect = async () => {
-        try {
-            setGoogleStatus('loading');
-            const response = await authService.api.get('/integrations/google/auth');
-            // Redirigir a la URL de autorización de Google
-            window.location.href = response.data.auth_url;
-        } catch (error) {
-            console.error('Error iniciando auth Google:', error);
-            setGoogleStatus('error');
-        }
-    };
+  const handleCopyCode = async () => {
+    if (!inviteCode) return;
+    try {
+      await navigator.clipboard.writeText(inviteCode);
+      setCopied(true);
+      toast.success('Código copiado al portapapeles');
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast.error('No se pudo copiar el código');
+    }
+  };
 
-    return (
-        <div className="min-h-screen bg-gray-50 dark:bg-slate-900 p-6 transition-colors duration-300">
-            <div className="max-w-4xl mx-auto">
-                <button
-                    onClick={() => navigate('/')}
-                    className="flex items-center gap-2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 mb-6 transition-colors"
-                >
-                    <ArrowLeft size={20} />
-                    Volver al Calendario
-                </button>
+  const handleRegenerateCode = async () => {
+    if (!window.confirm('¿Regenerar el código de invitación? El código anterior dejará de funcionar.')) {
+      return;
+    }
+    setIsRegenerating(true);
+    try {
+      await familyService.regenerateCode();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.family }),
+        refreshUser(),
+      ]);
+      toast.success('Nuevo código de invitación generado');
+    } catch (error) {
+      toast.error(extractApiError(error, 'No se pudo regenerar el código'));
+    } finally {
+      setIsRegenerating(false);
+    }
+  };
 
-                <h1 className="text-3xl font-bold text-slate-800 dark:text-white mb-8">Configuración</h1>
+  const handleRemoveMember = async (memberId: string, memberName: string) => {
+    if (!window.confirm(`¿Quitar a ${memberName} de la familia?`)) return;
+    setRemovingUserId(memberId);
+    try {
+      await familyService.removeMember(memberId);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.members }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.family }),
+      ]);
+      toast.success(`${memberName} fue removido de la familia`);
+    } catch (error) {
+      toast.error(extractApiError(error, 'No se pudo quitar al miembro'));
+    } finally {
+      setRemovingUserId(null);
+    }
+  };
 
-                <div className="grid gap-6">
-                    {/* Sección Familia */}
-                    <section className="bg-white dark:bg-slate-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-slate-700">
-                        <h2 className="text-xl font-semibold text-slate-800 dark:text-white mb-4 flex items-center gap-2">
-                            <Users className="w-5 h-5 text-primary-500" />
-                            Gestión Familiar
-                        </h2>
+  const handleLeaveFamily = async () => {
+    const confirmMsg =
+      members.length <= 1
+        ? 'Eres el único miembro. Si sales, la familia se eliminará. ¿Deseas continuar?'
+        : isAdmin
+          ? '¿Seguro que deseas salir de la familia? Si eres el único administrador, el rol se transferirá al miembro más antiguo.'
+          : '¿Seguro que deseas salir de la familia?';
+    if (!window.confirm(confirmMsg)) return;
+    setIsLeaving(true);
+    try {
+      await familyService.leaveFamily();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.family }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.members }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.events }),
+        queryClient.invalidateQueries({ queryKey: ['tasks'] }),
+        queryClient.invalidateQueries({ queryKey: ['metrics'] }),
+        refreshUser(),
+      ]);
+      toast.success('Has salido de la familia');
+    } catch (error) {
+      toast.error(extractApiError(error, 'No se pudo salir de la familia'));
+    } finally {
+      setIsLeaving(false);
+    }
+  };
 
-                        <div className="bg-gray-50 dark:bg-slate-700/50 rounded-xl border border-gray-100 dark:border-slate-600 p-4">
-                            {user?.family_id ? (
-                                <div>
-                                    <div className="flex justify-between items-center mb-4">
-                                        <div>
-                                            <h3 className="font-medium text-slate-900 dark:text-white">Tu Familia</h3>
-                                            <p className="text-sm text-slate-500 dark:text-slate-400">ID: {user.family_id}</p>
-                                        </div>
-                                        <span className="px-3 py-1 bg-green-100 text-green-700 rounded-full text-xs font-medium">Activo</span>
-                                    </div>
-                                    <div className="text-sm text-slate-500 dark:text-slate-400">
-                                        <p>Invita a otros miembros compartiendo el código de invitación.</p>
-                                        {/* Aquí se podría mostrar el código real si lo tuviéramos en el contexto */}
-                                    </div>
-                                </div>
-                            ) : (
-                                <div className="text-center py-4">
-                                    <p className="text-slate-600 dark:text-slate-300 mb-4">Aún no perteneces a una familia.</p>
-                                    <div className="flex flex-col sm:flex-row gap-3 justify-center">
-                                        <button
-                                            onClick={() => navigate('/create-family')}
-                                            className="flex items-center justify-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors"
-                                        >
-                                            <Plus size={18} />
-                                            Crear Familia
-                                        </button>
-                                        <button
-                                            onClick={() => navigate('/join-family')}
-                                            className="flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-700 transition-colors"
-                                        >
-                                            <LogIn size={18} />
-                                            Unirse a Familia
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-                    </section>
+  return (
+    <div className="min-h-screen p-4 md:p-8 relative overflow-hidden">
+      <SpectacularBackground />
 
-                    {/* Sección Integraciones */}
-                    <section className="bg-white dark:bg-slate-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-slate-700">
-                        <h2 className="text-xl font-semibold text-slate-800 dark:text-white mb-4 flex items-center gap-2">
-                            <Calendar className="w-5 h-5 text-primary-500" />
-                            Integraciones
-                        </h2>
+      <div className="max-w-4xl mx-auto space-y-6">
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-400 hover:text-primary-500 transition-colors font-medium"
+        >
+          <ArrowLeft size={20} />
+          Volver al Calendario
+        </button>
 
-                        <div className="flex items-center justify-between p-4 bg-gray-50 dark:bg-slate-700/50 rounded-xl border border-gray-100 dark:border-slate-600">
-                            <div className="flex items-center gap-4">
-                                <div className="w-12 h-12 bg-white rounded-full flex items-center justify-center shadow-sm p-2">
-                                    <img src="https://upload.wikimedia.org/wikipedia/commons/a/a5/Google_Calendar_icon_%282020%29.svg" alt="Google Calendar" className="w-full h-full" />
-                                </div>
-                                <div>
-                                    <h3 className="font-medium text-slate-900 dark:text-white">Google Calendar</h3>
-                                    <p className="text-sm text-slate-500 dark:text-slate-400">Sincroniza tus eventos automáticamente</p>
-                                </div>
-                            </div>
+        <h1 className="text-3xl font-display font-bold text-slate-900 dark:text-white">
+          Configuración
+        </h1>
 
-                            {googleStatus === 'success' ? (
-                                <div className="flex items-center gap-2 text-green-500 font-medium bg-green-50 dark:bg-green-900/20 px-3 py-1.5 rounded-lg">
-                                    <Check size={18} />
-                                    Conectado
-                                </div>
-                            ) : (
-                                <button
-                                    onClick={handleGoogleConnect}
-                                    disabled={googleStatus === 'loading'}
-                                    className="px-4 py-2 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-700 transition-colors font-medium disabled:opacity-50"
-                                >
-                                    {googleStatus === 'loading' ? 'Conectando...' : 'Conectar'}
-                                </button>
-                            )}
-                        </div>
-
-                        {googleStatus === 'error' && (
-                            <div className="mt-4 p-3 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 rounded-lg flex items-center gap-2 text-sm">
-                                <AlertCircle size={16} />
-                                Error al conectar. Intenta nuevamente.
-                            </div>
-                        )}
-                    </section>
-
-                    {/* Otras secciones futuras */}
-                    <section className="bg-white dark:bg-slate-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-slate-700 opacity-50 pointer-events-none">
-                        <h2 className="text-xl font-semibold text-slate-800 dark:text-white mb-4">Notificaciones (Próximamente)</h2>
-                        <p className="text-slate-500">Configuración de alertas y recordatorios.</p>
-                    </section>
-                </div>
+        {/* Acceso directo a Perfil y Temas */}
+        <button
+          type="button"
+          onClick={() => navigate('/user-settings')}
+          className="w-full glass-panel p-5 flex items-center justify-between hover:border-primary-500/50 transition-all group text-left"
+        >
+          <div className="flex items-center gap-4">
+            <div
+              className="w-12 h-12 rounded-2xl flex items-center justify-center text-white font-bold shadow-lg"
+              style={{ backgroundColor: user?.color || '#06b6d4' }}
+            >
+              {user?.full_name?.substring(0, 2).toUpperCase() || 'US'}
             </div>
-        </div>
-    );
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Perfil, Temas y Personalización
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 flex items-center gap-2">
+                <Palette className="w-3.5 h-3.5 text-primary-500" />
+                Nivel {user?.level ?? 1} · {user?.points ?? 0} XP · Color personal, modo claro/oscuro y tema visual
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-slate-400 group-hover:translate-x-1 group-hover:text-primary-500 transition-all" />
+        </button>
+
+        {/* Gestión Familiar */}
+        <section className="glass-panel p-6 space-y-5">
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <Users className="w-5 h-5 text-primary-500" />
+            Gestión Familiar
+          </h2>
+
+          {user?.family_id ? (
+            <div className="space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-slate-100/80 dark:bg-white/5 border border-slate-200 dark:border-white/10">
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                    {family?.name || user.family_name || 'Tu Familia'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
+                    <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                    {family?.total_points ?? 0} XP totales acumulados en equipo
+                  </p>
+                </div>
+
+                {inviteCode && (
+                  <div className="flex items-center gap-2 bg-white dark:bg-slate-900/70 px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold">
+                        Código de invitación
+                      </p>
+                      <p className="font-mono text-base font-bold tracking-[0.18em] text-primary-600 dark:text-primary-400">
+                        {inviteCode}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyCode}
+                      aria-label="Copiar código de invitación"
+                      title="Copiar código"
+                      className="p-2 rounded-lg bg-primary-500/15 hover:bg-primary-500/25 text-primary-600 dark:text-primary-400 transition-colors"
+                    >
+                      {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={handleRegenerateCode}
+                        disabled={isRegenerating}
+                        aria-label="Regenerar código de invitación"
+                        title="Regenerar código"
+                        className="p-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-400 transition-colors disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-4 h-4 ${isRegenerating ? 'animate-spin' : ''}`} />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Lista de miembros */}
+              <div className="space-y-2.5">
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Miembros ({members.length})
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {members.map((m) => (
+                    <div
+                      key={m.id}
+                      className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200/70 dark:border-white/10"
+                    >
+                      <div
+                        className="w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-bold shrink-0 shadow"
+                        style={{ backgroundColor: m.color || '#06b6d4' }}
+                      >
+                        {m.full_name.substring(0, 2).toUpperCase()}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                          {m.full_name}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          Nivel {m.level} · {m.points} XP
+                        </p>
+                      </div>
+                      {m.role && (
+                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-primary-500/10 text-primary-600 dark:text-primary-300 border border-primary-500/20">
+                          {m.role}
+                        </span>
+                      )}
+                      {isAdmin && m.id !== user.id && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveMember(m.id, m.full_name)}
+                          disabled={removingUserId === m.id}
+                          aria-label={`Quitar a ${m.full_name}`}
+                          title="Quitar de la familia"
+                          className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 transition-colors disabled:opacity-50"
+                        >
+                          <UserMinus className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-slate-200/70 dark:border-white/10 flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleLeaveFamily}
+                  disabled={isLeaving}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold text-red-600 dark:text-red-400 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 transition-colors disabled:opacity-50"
+                >
+                  <LogOut className="w-4 h-4" />
+                  {isLeaving ? 'Saliendo...' : 'Salir de la familia'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="text-center py-6 space-y-4">
+              <p className="text-slate-600 dark:text-slate-300">
+                Aún no perteneces a ninguna familia.
+              </p>
+              <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                <button
+                  type="button"
+                  onClick={() => navigate('/create-family')}
+                  className="btn-primary inline-flex items-center justify-center gap-2"
+                >
+                  <Plus size={18} />
+                  Crear Familia
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/join-family')}
+                  className="btn-secondary inline-flex items-center justify-center gap-2"
+                >
+                  <LogIn size={18} />
+                  Unirse con Código
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Integraciones futuras */}
+        <section className="glass-panel p-6 opacity-70">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-slate-200 dark:bg-white/10">
+                <Calendar className="w-5 h-5 text-slate-500 dark:text-slate-300" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Google Calendar Sync
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Sincronización bidireccional planificada para una próxima versión.
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-slate-200 dark:bg-white/10 text-slate-600 dark:text-slate-300">
+              Próximamente
+            </span>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
 }
